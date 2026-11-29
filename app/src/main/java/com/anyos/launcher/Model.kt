@@ -28,7 +28,11 @@ data class BundledCoreInfo(
     val versionCode: Long,
     val versionName: String,
     val sizeBytes: Long,
-    val sha256: String
+    val sha256: String,
+    /** Every <activity> declared by the bundled backend APK (used to auto-detect
+     *  a dedicated emulation/game Activity for cores without a public launch Intent,
+     *  e.g. X360 Mobile). */
+    val activities: List<String> = emptyList()
 ) {
     companion object {
         fun fromJson(json: JSONObject) = BundledCoreInfo(
@@ -39,7 +43,10 @@ data class BundledCoreInfo(
             versionCode = json.optLong("versionCode", 1L),
             versionName = json.optString("versionName", "1.0"),
             sizeBytes = json.optLong("sizeBytes", 0L),
-            sha256 = json.optString("sha256")
+            sha256 = json.optString("sha256"),
+            activities = json.optJSONArray("activities")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            } ?: emptyList()
         )
     }
 }

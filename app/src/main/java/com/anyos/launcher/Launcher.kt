@@ -284,6 +284,36 @@ object Launcher {
         tuned: Bundle
     ): List<Intent> {
         val list = mutableListOf<Intent>()
+        val info = BackendManager.bundledInfo(context, platformId)
+
+        // Auto-detected dedicated emulation/game Activities (from manifest.json's
+        // aapt2 dump xmltree pass) — e.g. X360 Mobile's per-game Activity, so the
+        // core boots the title instead of its own library screen.
+        info?.activities.orEmpty()
+            .filter { act ->
+                act.contains("emulat", ignoreCase = true) ||
+                    act.contains("game", ignoreCase = true) ||
+                    act.contains("play", ignoreCase = true)
+            }
+            .filter { act -> !act.endsWith("MainActivity") }
+            .take(3)
+            .forEach { act ->
+                list.add(
+                    Intent(Intent.ACTION_VIEW).apply {
+                        component = ComponentName(pkg, act)
+                        putExtras(tuned)
+                        setDataAndType(uri, "*/*")
+                        realPath?.let {
+                            putExtra("path", it)
+                            putExtra("game_path", it)
+                            putExtra("game_uri", it)
+                        }
+                        putExtra("uri", uri.toString())
+                        addFlags(flags)
+                    }
+                )
+            }
+
         list.add(
             Intent(Intent.ACTION_VIEW).apply {
                 setPackage(pkg)
@@ -297,7 +327,7 @@ object Launcher {
                 addFlags(flags)
             }
         )
-        val actName = BackendManager.bundledInfo(context, platformId)?.launchActivity
+        val actName = info?.launchActivity
             ?.takeIf { it.isNotBlank() }
         if (actName != null) {
             list.add(

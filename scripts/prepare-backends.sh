@@ -533,17 +533,21 @@ repack_stored_native_libs() {
   # apktool re-compresses lib/*.so; Bachata ships them uncompressed with
   # extractNativeLibs=false, so restore stored (4-byte aligned) native libs.
   local unsigned="$1" stored="$2"
-  local stage
+  local stage libs
   stage="$(mktemp -d)"
+  libs="$(mktemp)"
   unzip -q "$unsigned" -d "$stage"
   rm -rf "$stage/META-INF"
-  find "$stage" -maxdepth 1 -name '*.RSA' -o -maxdepth 1 -name '*.SF' -o -maxdepth 1 -name '*.MF' | xargs -r rm -f
+  find "$stage" -maxdepth 1 \( -name '*.RSA' -o -name '*.SF' -o -name '*.MF' \) -delete
   rm -f "$stored"
   ( cd "$stage" && zip -q -r -X "$stored" . -x "lib/*" )
   if [ -d "$stage/lib" ]; then
-    ( cd "$stage" && find lib -type f | sed 's#^#/#' > /tmp/anyos-ps4-libs.txt && zip -q -0 -X "$stored" -@ < /tmp/anyos-ps4-libs.txt )
+    ( cd "$stage" && find lib -type f -print > "$libs" )
+    if [ -s "$libs" ]; then
+      ( cd "$stage" && zip -q -0 -X "$stored" -@ < "$libs" )
+    fi
   fi
-  rm -rf "$stage" /tmp/anyos-ps4-libs.txt
+  rm -rf "$stage" "$libs"
 }
 
 build_ps4() {
@@ -653,6 +657,30 @@ for pid in ["ps5", "ps4", "pc", "ios", "xbox", "switch"]:
     pkg_name, ver_code, ver_name = m_pkg.group(1), int(m_pkg.group(2) or "1"), m_pkg.group(3)
     m_act = re.search(r"launchable-activity:\s+name='([^']+)'", badging)
     launch_act = m_act.group(1) if m_act else ""
+
+    # Enumerate declared <activity> entries so AnyOS can auto-detect a dedicated
+    # emulation/game Activity for cores that ship no public launcher Intent.
+    activities = []
+    try:
+        tree = subprocess.check_output(
+            [aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", str(apk)],
+            text=True, errors="replace",
+        )
+    except subprocess.CalledProcessError:
+        tree = ""
+    pending_activity = False
+    for line in tree.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("E: activity"):
+            pending_activity = True
+            continue
+        if stripped.startswith("E: "):
+            pending_activity = False
+        if pending_activity and "android:name" in stripped:
+            named = re.search(r'android:name\(0x[0-9a-f]+\)="([^"]+)"', stripped)
+            if named:
+                activities.append(named.group(1))
+                pending_activity = False
     h = hashlib.sha256()
     with apk.open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
@@ -666,6 +694,7 @@ for pid in ["ps5", "ps4", "pc", "ios", "xbox", "switch"]:
         "versionName": ver_name,
         "sizeBytes": apk.stat().st_size,
         "sha256": h.hexdigest(),
+        "activities": activities,
     }
     cores.append(entry)
     print(f"  [{pid}] package={pkg_name} version={ver_name} ({ver_code}) size={entry['sizeBytes']} launch={launch_act}")
