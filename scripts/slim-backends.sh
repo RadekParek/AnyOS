@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# AnyOS backend slimming
+#
+# The six bundled emulator APKs are essentially the entire size of AnyOS.
+# Upstream builds are universal: they carry native libraries for every Android
+# ABI, but phones only run ARM. Dropping the x86 / x86_64 / riscv64 / mips
+# slices removes 25-45% of the payload without touching anything an ARM phone
+# executes. armeabi-v7a (32-bit) and arm64-v8a (64-bit) are both kept.
+#
+# Every step is guarded: if a core cannot be re-packed and re-signed safely,
+# its original APK is kept untouched and the build carries on.
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT_DIR="${ANYOS_BACKENDS_OUT_DIR:-$ROOT_DIR/app/src/main/assets/backends}"
+WORK_ROOT="${ANYOS_BACKENDS_WORK_DIR:-/tmp/anyos-backend-build}"
+ANDROID_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+KEEP_ABIS="${ANYOS_KEEP_ABIS:-arm64-v8a armeabi-v7a}"
+
+human() { numfmt --to=iec "$1" 2>/dev/null || echo "$1 B"; }
+
+find_build_tool() {
+  local tool="$1"
+  if command -v "$tool" >/dev/null 2>&1; then
+    command -v "$tool"
+    return 0
+  fi
+  local bt
+  bt="$(ls -1d "$ANDROID_SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [ -n "$bt" ] && [ -x "$bt/$tool" ]; then
+    echo "$bt/$tool"
+    return 0
+  fi
+  return 1
+}
+
+ensure_debug_keystore() {
+  local ks="$HOME/.android/debug.keystore"
+  if [ ! -f "$ks" ]; then
+    mkdir -p "$HOME/.android"
+    keytool -genkeypair -v \
+      -keystore "$ks" \
+      -storepass android -alias androiddebugkey -keypass android \
+      -keyalg RSA -keysize 2048 -validity 10000 \
+      -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+  fi
+  echo "$ks"
+}
+
+if [ ! -d "$OUT_DIR" ]; then
+  echo "No staged backends in $OUT_DIR - nothing to slim"
+  exit 0
+fi
+
+ZIPALIGN="$(find_build_tool zipalign || true)"
+APKSIGNER="$(find_build_tool apksigner || true)"
+if [ -z "$ZIPALIGN" ] || [ -z "$APKSIGNER" ]; then
+  echo "::warning::zipalign/apksigner not found - keeping backends as staged"
+  exit 0
+fi
+
+if ! "$ZIPALIGN" 2>&1 | grep -q -- '-P <pagesize>'; then
+  echo "::warning::zipalign has no -P <pagesize>; skipping ABI pruning to keep 16 KB page alignment"
+  exit 0
+fi
+
+KS="$(ensure_debug_keystore)"
+mkdir -p "$WORK_ROOT/slim"
+
+before_total=0
+after_total=0
+
+for apk in "$OUT_DIR"/*.apk; do
+  [ -f "$apk" ] || continue
+  name="$(basename "$apk" .apk)"
+  before=$(stat -c%s "$apk")
+  before_total=$((before_total + before))
+
+  mapfile -t abis < <(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u)
+  drop=()
+  keep_hit=0
+  for abi in "${abis[@]}"; do
+    case " $KEEP_ABIS " in
+      *" $abi "*) keep_hit=1 ;;
+      *) drop+=("$abi") ;;
+    esac
+  done
+
+  if [ "$keep_hit" -eq 0 ] || [ "${#drop[@]}" -eq 0 ]; then
+    echo "  [$name] kept (ABIs: ${abis[*]:-none}, $(human "$before"))"
+    after_total=$((after_total + before))
+    continue
+  fi
+
+  work="$WORK_ROOT/slim/$name"
+  rm -rf "$work"
+  mkdir -p "$work"
+  cp -f "$apk" "$work/pruned.apk"
+
+  for abi in "${drop[@]}"; do
+    zip -q -d "$work/pruned.apk" "lib/$abi/*" >/dev/null 2>&1 || true
+  done
+  # Any signature left behind by the original package is now invalid.
+  zip -q -d "$work/pruned.apk" \
+    'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' >/dev/null 2>&1 || true
+
+  after="$before"
+  ok=0
+  if "$ZIPALIGN" -f -P 16 "$work/pruned.apk" "$work/aligned.apk" >/dev/null 2>&1 \
+    && "$APKSIGNER" sign \
+         --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+         --ks-key-alias androiddebugkey \
+         --out "$work/signed.apk" "$work/aligned.apk" >/dev/null 2>&1 \
+    && "$APKSIGNER" verify "$work/signed.apk" >/dev/null 2>&1; then
+    ok=1
+    after=$(stat -c%s "$work/signed.apk")
+  fi
+
+  if [ "$ok" -eq 1 ] && [ "$after" -lt "$before" ] \
+    && [ "$(unzip -Z1 "$work/signed.apk" | grep -c '^lib/' || true)" -gt 0 ]; then
+    cp -f "$work/signed.apk" "$apk"
+    echo "  [$name] $(human "$before") -> $(human "$after") (dropped: ${drop[*]}; kept: ${KEEP_ABIS})"
+    after_total=$((after_total + after))
+  else
+    echo "::warning::[$name] could not be slimmed safely - keeping the original ($(human "$before"))"
+    after_total=$((after_total + before))
+  fi
+
+  rm -rf "$work"
+done
+
+saved=$((before_total - after_total))
+echo "Backends: $(human "$before_total") -> $(human "$after_total") (saved $(human "$saved"))"
