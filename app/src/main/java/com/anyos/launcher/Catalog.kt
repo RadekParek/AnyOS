@@ -3,7 +3,7 @@ package com.anyos.launcher
 import java.util.Locale
 
 /**
- * Catalogue of AnyOS's 6 integrated console/OS backends and store directory.
+ * Catalogue of AnyOS's integrated console/OS backends and the store directory.
  * Runtime package IDs are automatically overridden by assets/backends/manifest.json
  * when bundled cores are present, with fallback to defaultPackageName / alternatePackages.
  */
@@ -103,29 +103,58 @@ object Catalog {
             requirements = "Android 13+ recommended, arm64, Adreno Vulkan GPU. Direct-boots via EmulationActivity.",
             accent = 0xFFEF4444.toInt(),
             glowColor = 0xFF7F1D1D.toInt()
+        ),
+        // Not an emulator: Android packages (including 32-bit builds) that the
+        // library can hold and the launcher can install and boot directly.
+        Platform(
+            id = "apk",
+            name = "Android APK",
+            shortBadge = "APK",
+            backend = "AnyOS Installer",
+            sourceDir = "",
+            repo = "https://apkports.com/games",
+            defaultPackageName = "",
+            alternatePackages = emptyList(),
+            bundledAssetPath = "",
+            formatsHint = ".apk (32-bit and 64-bit), .xapk, .apks",
+            requirements = "Any Android package. Play installs it through the Android package installer, then opens it.",
+            accent = 0xFF16A34A.toInt(),
+            glowColor = 0xFF065F46.toInt()
         )
     )
 
     fun platform(id: String): Platform = platforms.firstOrNull { it.id == id } ?: platforms[0]
 
+    /**
+     * Game store directory. Every entry opens inside AnyOS's own store screen
+     * (no browser hand-off) and downloads land directly in the game library.
+     */
     val store = listOf(
-        StoreItem("Astro Bot", "ps5", "PlayStation Store", "https://store.playstation.com/en-us/search/Astro%20Bot"),
-        StoreItem("Dreaming Sarah", "ps5", "PlayStation Store", "https://store.playstation.com/en-us/search/Dreaming%20Sarah"),
-        StoreItem("Elden Ring", "ps4", "PlayStation Store", "https://store.playstation.com/en-us/search/Elden%20Ring"),
-        StoreItem("Sonic Mania", "ps4", "PlayStation Store", "https://store.playstation.com/en-us/search/Sonic%20Mania"),
-        StoreItem("Bloodborne", "ps4", "PlayStation Store", "https://store.playstation.com/en-us/search/Bloodborne"),
-        StoreItem("Grand Theft Auto V", "pc", "Steam", "https://store.steampowered.com/search/?term=Grand%20Theft%20Auto%20V"),
-        StoreItem("The Elder Scrolls V: Skyrim", "pc", "Steam", "https://store.steampowered.com/search/?term=Skyrim"),
-        StoreItem("Sekiro: Shadows Die Twice", "pc", "Steam", "https://store.steampowered.com/search/?term=Sekiro"),
-        StoreItem("Cyberpunk 2077", "pc", "Steam", "https://store.steampowered.com/search/?term=Cyberpunk%202077"),
-        StoreItem("BioShock", "ios", "App Store (Legacy 32-bit)", "https://apps.apple.com/us/search?term=BioShock"),
-        StoreItem("Infinity Blade", "ios", "App Store (Legacy)", "https://apps.apple.com/us/search?term=Infinity%20Blade"),
-        StoreItem("Geometry Dash", "ios", "App Store", "https://apps.apple.com/us/search?term=Geometry%20Dash"),
-        StoreItem("Forza Horizon 2", "xbox", "Xbox Marketplace", "https://www.xbox.com/en-US/search?q=Forza%20Horizon%202"),
-        StoreItem("Fable II", "xbox", "Xbox Marketplace", "https://www.xbox.com/en-US/search?q=Fable%20II"),
-        StoreItem("Red Dead Redemption", "xbox", "Xbox Marketplace", "https://www.xbox.com/en-US/search?q=Red%20Dead%20Redemption"),
-        StoreItem("Mario Kart World", "switch", "Nintendo eShop", "https://www.nintendo.com/us/search/?q=Mario%20Kart"),
-        StoreItem("The Legend of Zelda: Breath of the Wild", "switch", "Nintendo eShop", "https://www.nintendo.com/us/search/?q=Breath%20of%20the%20Wild")
+        StoreItem("Browse every port (756)", "apk", "APKPorts", "https://apkports.com/games"),
+        StoreItem("Grand Theft Auto V", "apk", "APKPorts · v1.61", "https://apkports.com/game/grand-theft-auto-v-0ed7d4"),
+        StoreItem("Grand Theft Auto IV", "apk", "APKPorts · v0.5.9.3", "https://apkports.com/game/grand-theft-auto-iv-0b812f"),
+        StoreItem("Counter-Strike: Global Offensive", "apk", "APKPorts · v1.0", "https://apkports.com/game/counter-strikeglobal-offensive-46c692"),
+        StoreItem("Call of Duty 4: Modern Warfare", "apk", "APKPorts · v0.5.9", "https://apkports.com/game/call-of-duty-4-modern-warfare-6c0fa5"),
+        StoreItem("God of War Collection", "apk", "APKPorts · v0.1.2", "https://apkports.com/game/god-of-war-collection-595ca9"),
+        StoreItem("Need for Speed: Most Wanted", "apk", "APKPorts · v0.5.7", "https://apkports.com/game/need-for-speed-most-wanted-386519"),
+        StoreItem("Need for Speed: Underground 2", "apk", "APKPorts · v0.14.17", "https://apkports.com/game/need-for-speed-underground-2-c1888a"),
+        StoreItem("Red Dead Revolver", "apk", "APKPorts · v1.0", "https://apkports.com/game/red-dead-revolver-07b16c"),
+        StoreItem("GoldenEye 007", "apk", "APKPorts · v0.1.0", "https://apkports.com/game/goldeneye-007-1eac81"),
+        StoreItem("BioShock", "apk", "APKPorts · v0.2-dev", "https://apkports.com/game/bioshock-34643c"),
+        StoreItem("Far Cry 1", "apk", "APKPorts · v1.0.0", "https://apkports.com/game/far-cry-1-ed2e6f"),
+        StoreItem("Celeste", "apk", "APKPorts · v1.5.0", "https://apkports.com/game/celeste-536a5f"),
+        StoreItem("Shovel Knight: Treasure Trove", "apk", "APKPorts · v1.0.1", "https://apkports.com/game/shovel-knight-treasure-trove-bf35d1"),
+        StoreItem("Pikmin", "apk", "APKPorts · v1.0.0", "https://apkports.com/game/pikmin-b2bcc9"),
+        StoreItem("i love katamari", "apk", "APKPorts · v1.0.2", "https://apkports.com/game/i-love-katamari-6a4f20"),
+        StoreItem("NARUTO SHIPPUDEN: Ultimate Ninja STORM 4", "apk", "APKPorts · v1.2", "https://apkports.com/game/naruto-shippuden-ultimate-ninja-storm-4-ce65b1"),
+        StoreItem("Pro Evolution Soccer 2018", "apk", "APKPorts · v0.3.0", "https://apkports.com/game/pro-evolution-soccer-2018-e4484a"),
+        StoreItem("Painkiller: Hell Wars", "apk", "APKPorts · v1.0", "https://apkports.com/game/painkiller-hell-wars-686e8e"),
+        StoreItem("ZERO Sievert", "apk", "APKPorts · v2.7-experimental", "https://apkports.com/game/zero-sievert-31dd3f"),
+        StoreItem("Everything is Crab", "apk", "APKPorts · v1.3.0", "https://apkports.com/game/everything-is-crab-203449"),
+        StoreItem("James Bond 007: From Russia with Love", "apk", "APKPorts · v1.1", "https://apkports.com/game/james-bond-007-from-russia-with-love-49be18"),
+        StoreItem("Mahou Shoujo Madoka Magica: Grief Syndrome", "apk", "APKPorts · v1.0", "https://apkports.com/game/mahou-shoujo-madoka-magica-grief-syndrome-41e42e"),
+        StoreItem("The Coma 3: Bloodlines", "apk", "APKPorts · v1.0", "https://apkports.com/game/the-coma-3-bloodlines-26a499"),
+        StoreItem("Search APKPorts", "apk", "APKPorts", "https://apkports.com/search")
     )
 
     fun formatSize(bytes: Long): String {
