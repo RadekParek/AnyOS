@@ -4,6 +4,10 @@ name: Build AnyOS APK
 # Backend staging is best-effort: if an upstream emulator fails to build, the
 # run still produces a signed AnyOS.apk (that core can be installed later from
 # inside AnyOS). Nothing that happens in a backend step can block the APK.
+#
+# Speed: staged (already built + slimmed) cores are cached, so only changes to
+# the staging scripts re-run the six emulator builds. Bump
+# BACKENDS_CACHE_VERSION to force a fresh fetch of the upstream cores.
 
 on:
   push:
@@ -15,6 +19,9 @@ on:
 concurrency:
   group: anyos-apk-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  BACKENDS_CACHE_VERSION: v1
 
 jobs:
   anyos-apk:
@@ -45,52 +52,73 @@ jobs:
           gradle-version: '8.11.1'
           validate-wrappers: false
 
-      - name: Install native build dependencies
+      - name: Ensure zip/unzip and Android SDK
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq p7zip-full cmake ninja-build pkg-config zip unzip
+          command -v zip >/dev/null && command -v unzip >/dev/null \
+            || sudo apt-get install -y -qq zip unzip
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_DIR/platforms/android-34" ] && [ -d "$SDK_DIR/build-tools/34.0.0" ]; then
+            echo "Android SDK already on the runner"
+          else
+            ./scripts/ci-run.sh ./scripts/prepare-backends.sh install-sdk \
+              "platforms;android-34" "build-tools;34.0.0"
+          fi
 
-      - name: Install Android SDK & build-tools
-        run: |
-          ./scripts/ci-run.sh ./scripts/prepare-backends.sh install-sdk \
-            "platforms;android-34" "build-tools;34.0.0"
+      - name: Restore staged backends
+        id: backends
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/backends
+          key: backends-${{ env.BACKENDS_CACHE_VERSION }}-${{ hashFiles('scripts/prepare-backends.sh', 'scripts/slim-backends.sh', 'scripts/make-manifest.sh', 'backends/**') }}
 
-      # Fail fast on AnyOS source errors, before the long backend work.
+      # Fail fast on AnyOS source errors, before any backend work.
       - name: Compile AnyOS app sources
-        run: ./scripts/ci-run.sh gradle :app:compileDebugKotlin --no-daemon --stacktrace
+        run: ./scripts/ci-run.sh gradle :app:compileDebugKotlin --stacktrace
 
       # ------------------------------------------------------------------
       # Backend staging (best effort - never blocks the APK)
       # ------------------------------------------------------------------
       - name: Build PS5 backend (KytyPS5 Plus)
+        if: steps.backends.outputs.cache-hit != 'true'
         continue-on-error: true
         run: |
           export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 not found}"
           ./scripts/ci-run.sh ./scripts/prepare-backends.sh ps5
 
       - name: Build PC backend (GameHub Lite Plus)
+        if: steps.backends.outputs.cache-hit != 'true'
         continue-on-error: true
         run: ./scripts/ci-run.sh ./scripts/prepare-backends.sh pc
 
       - name: Build PS4 backend (Bachata S4+)
+        if: steps.backends.outputs.cache-hit != 'true'
         continue-on-error: true
         run: ./scripts/ci-run.sh ./scripts/prepare-backends.sh ps4
 
       - name: Package iOS backend (HyperHLE Reborn)
+        if: steps.backends.outputs.cache-hit != 'true'
         continue-on-error: true
         env:
           ANYOS_BUILD_HYPERHLE_RUST: '0'
         run: ./scripts/ci-run.sh ./scripts/prepare-backends.sh ios
 
       - name: Fetch Xbox 360 & Switch backends
+        if: steps.backends.outputs.cache-hit != 'true'
         continue-on-error: true
         run: |
           ./scripts/ci-run.sh ./scripts/prepare-backends.sh xbox
           ./scripts/ci-run.sh ./scripts/prepare-backends.sh switch
 
+      # Drop native slices no Android phone uses (x86 / x86_64 / riscv64).
+      - name: Slim bundled backends
+        if: steps.backends.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: bash scripts/slim-backends.sh
+
       # Tolerance is built in: whatever APKs exist are inventoried, a missing
       # core is omitted instead of failing the run.
       - name: Generate backend manifest
+        if: steps.backends.outputs.cache-hit != 'true'
         continue-on-error: true
         run: bash scripts/make-manifest.sh
 
@@ -99,7 +127,7 @@ jobs:
       # ------------------------------------------------------------------
       - name: Build All-in-One AnyOS APK
         run: |
-          ./scripts/ci-run.sh gradle :app:assembleDebug --no-daemon --stacktrace
+          ./scripts/ci-run.sh gradle :app:assembleDebug --stacktrace
           mkdir -p out
           cp app/build/outputs/apk/debug/app-debug.apk out/AnyOS.apk
 
@@ -126,6 +154,7 @@ jobs:
           name: AnyOS-apk
           path: out/AnyOS.apk
           if-no-files-found: error
+          compression-level: 0
           retention-days: 30
 
       - name: Publish release APK
