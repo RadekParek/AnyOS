@@ -17,7 +17,9 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -320,4 +322,72 @@ fun ImageView.bindGameIcon(game: Game, platform: Platform, targetPx: Int = 384) 
         scaleType = ImageView.ScaleType.CENTER_CROP
         setImageBitmap(IconExtractor.buildFallbackArtwork(game, platform, targetPx))
     }
+}
+
+/**
+ * PS5-quality artwork presentation for library cards, rail tiles and detail views.
+ *
+ * Renders two layers inside [this] FrameLayout:
+ *  1. an ambient platform-tinted bleed of the artwork (never cropped logos, just glow), and
+ *  2. the crisp, uncropped logo itself using FIT_CENTER so square/skewed game icons and
+ *     transparent PNG logos are framed sharply instead of being cut off by CENTER_CROP.
+ */
+fun FrameLayout.bindGameIconLayered(game: Game, platform: Platform, targetPx: Int = 512) {
+    removeAllViews()
+    val bmp = IconExtractor.loadCachedOrDecode(context, game.iconUri, targetPx)
+        ?: IconExtractor.loadCachedOrDecode(context, game.heroUri, targetPx)
+        ?: IconExtractor.buildFallbackArtwork(game, platform, targetPx)
+
+    // Ambient glow bleed so wide/tall card areas stay PS5-cinematic.
+    val ambient = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        setImageBitmap(bmp)
+        alpha = 0.30f
+        setColorFilter(withAlpha(platform.glowColor, 235))
+    }
+    addView(
+        ambient,
+        FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    )
+
+    val scrim = View(context).apply {
+        background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(withAlpha(platform.accent, 40), withAlpha(Palette.BG, 120))
+        )
+    }
+    addView(
+        scrim,
+        FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    )
+
+    val logo = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setImageBitmap(bmp)
+        setPadding(context.dpi(6), context.dpi(6), context.dpi(6), context.dpi(6))
+    }
+    addView(
+        logo,
+        FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.CENTER
+        )
+    )
+}
+
+/** Single-ImageView variant of [bindGameIconLayered] for detail screens. */
+fun ImageView.bindGameArtwork(game: Game, platform: Platform, targetPx: Int = 512, crisp: Boolean = false) {
+    val bmp = IconExtractor.loadCachedOrDecode(context, game.iconUri, targetPx)
+        ?: IconExtractor.loadCachedOrDecode(context, game.heroUri, targetPx)
+        ?: IconExtractor.buildFallbackArtwork(game, platform, targetPx)
+    scaleType = if (crisp) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+    setImageBitmap(bmp)
+    if (crisp) setPadding(context.dpi(6), context.dpi(6), context.dpi(6), context.dpi(6))
 }

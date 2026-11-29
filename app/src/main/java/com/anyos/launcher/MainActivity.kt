@@ -57,7 +57,11 @@ class MainActivity : Activity(), BackendManager.InstallListener {
     private val clockFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private var clockTextView: TextView? = null
 
+    private lateinit var settings: SettingsStore
+
     private var tab = TAB_GAMES
+    private var detailGameId: String? = null
+    private var settingsPlatformId: String = "ps5"
     private var platformFilter: String? = null
     private var searchQuery: String = ""
     private var searchVisible: Boolean = false
@@ -98,6 +102,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = LibraryStore(this)
+        settings = SettingsStore(this)
         BackendManager.activeListener = this
 
         rootStack = FrameLayout(this).apply {
@@ -146,6 +151,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
         )
 
         setContentView(rootStack)
+        store.games.forEach { settings.bindGame(it.id, it.platformId) }
         render()
 
         // Background pass to populate icons for any older library entries
@@ -220,14 +226,15 @@ class MainActivity : Activity(), BackendManager.InstallListener {
             TAB_LIBRARY -> libraryGridScreen()
             TAB_MEDIA -> storeScreen()
             TAB_CORES -> coresScreen()
-            else -> setupScreen()
+            TAB_DETAIL -> gameDetailScreen()
+            else -> settingsScreen()
         }
         bodyContainer.addView(content)
     }
 
     private fun updateBackdropForSelection() {
-        val current = selectedGame
-        if (current == null || tab != TAB_GAMES) {
+        val current = if (tab == TAB_DETAIL) detailGame else selectedGame
+        if (current == null || (tab != TAB_GAMES && tab != TAB_DETAIL)) {
             backdrop.updateScene(null, Palette.PS5_BLUE, 0xFF132D6B.toInt())
             return
         }
@@ -312,6 +319,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
         rightCluster.addView(topIconButton("+") { showImportChooserDialog() })
         rightCluster.addView(topIconButton("⚙", tab == TAB_SETUP) {
             tab = if (tab == TAB_SETUP) TAB_GAMES else TAB_SETUP
+            if (tab == TAB_SETUP) settingsPlatformId = platformFilter ?: settingsPlatformId
             render()
         })
 
@@ -499,15 +507,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
                 alpha = if (isSelected) 1f else 0.86f
             }
 
-            val iconImg = ImageView(this)
-            iconImg.bindGameIcon(game, platform, 384)
-            tileCard.addView(
-                iconImg,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
+            tileCard.bindGameIconLayered(game, platform, 384)
 
             // Subtle console corner tag on unselected tiles (or top-right tag)
             val miniTag = text(platform.shortBadge, 8.5f, Color.WHITE, true).apply {
@@ -784,9 +784,25 @@ class MainActivity : Activity(), BackendManager.InstallListener {
             layoutParams = LinearLayout.LayoutParams(s, s).apply { leftMargin = dpi(12) }
             isClickable = true
             isFocusable = true
-            setOnClickListener { showGameOptionsDialog(game) }
+            setOnClickListener { openGameDetail(game) }
         }
         row.addView(moreBtn)
+
+        // Prominent main-menu Settings entry (per-platform configuration).
+        val settingsBtn = text("⚙", 16f, Palette.TEXT, true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(Palette.GLASS_SOFT, 999, Palette.STROKE_STRONG, 1f)
+            val s = dpi(44)
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { leftMargin = dpi(10) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                tab = TAB_SETUP
+                settingsPlatformId = platform.id
+                render()
+            }
+        }
+        row.addView(settingsBtn)
 
         return row
     }
@@ -898,6 +914,16 @@ class MainActivity : Activity(), BackendManager.InstallListener {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { leftMargin = dpi(10) }
         )
+        actions.addView(
+            ps5PillButton("⚙ Settings", primaryWhite = false) {
+                tab = TAB_SETUP
+                render()
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = dpi(10) }
+        )
         col.addView(actions)
         return col
     }
@@ -990,11 +1016,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
             background = rounded(Palette.GLASS, 18, Palette.STROKE)
             setPadding(dpi(8), dpi(8), dpi(8), dpi(12))
             isClickable = true
-            setOnClickListener {
-                selectedId = game.id
-                tab = TAB_GAMES
-                render()
-            }
+            setOnClickListener { openGameDetail(game) }
             setOnLongClickListener {
                 showGameOptionsDialog(game)
                 true
@@ -1004,12 +1026,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
             background = rounded(Palette.GLASS_SOLID, 14)
             clipRounded(14)
         }
-        val img = ImageView(this)
-        img.bindGameIcon(game, platform, 384)
-        artWrap.addView(
-            img,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpi(136))
-        )
+        artWrap.bindGameIconLayered(game, platform, 512)
         val badge = text(platform.shortBadge, 9.5f, Color.WHITE, true).apply {
             background = rounded(withAlpha(platform.accent, 230), 8)
             setPadding(dpi(7), dpi(3), dpi(7), dpi(3))
@@ -1025,7 +1042,13 @@ class MainActivity : Activity(), BackendManager.InstallListener {
                 topMargin = dpi(6)
             }
         )
-        card.addView(artWrap)
+        card.addView(
+            artWrap,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dpi(136)
+            )
+        )
 
         card.addView(
             text(game.title, 13.5f, Color.WHITE, true).apply {
@@ -1246,6 +1269,595 @@ class MainActivity : Activity(), BackendManager.InstallListener {
 
     // --------------------------------------------------------- Setup & Settings Tab
 
+    // --------------------------------------------------------- Game Detail & Per-Game Config
+
+    private val detailGame: Game?
+        get() = detailGameId?.let { id -> store.games.firstOrNull { it.id == id } }
+
+    private fun openGameDetail(game: Game) {
+        detailGameId = game.id
+        selectedId = game.id
+        settings.bindGame(game.id, game.platformId)
+        tab = TAB_DETAIL
+        render()
+    }
+
+    private fun formatLabel(game: Game): String {
+        val source = game.realPath ?: game.uri
+        if (game.isDirectory) return "Game Folder"
+        val ext = source.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "ipa" -> "iOS App Package (.ipa)"
+            "app" -> "iOS App Bundle (.app)"
+            "nsp" -> "Switch NSP"
+            "xci" -> "Switch XCI"
+            "nro" -> "Switch NRO"
+            "nup" -> "Switch 2 NUP"
+            "exefs" -> "Switch 2 ExeFS"
+            "pkg" -> "PlayStation PKG"
+            "iso" -> "Disc Image (.iso)"
+            "xex" -> "Xbox 360 Executable (.xex)"
+            "exe" -> "Windows Executable (.exe)"
+            "msi" -> "Windows Installer (.msi)"
+            "bat" -> "Windows Batch (.bat)"
+            "" -> "Mounted Container"
+            else -> ".${ext} file"
+        }
+    }
+
+    private fun buildMetaChip(label: String, value: String, accent: Int): View {
+        val chip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(withAlpha(Palette.GLASS_SOLID, 205), 14, withAlpha(accent, 110), 1f)
+            setPadding(dpi(12), dpi(8), dpi(12), dpi(8))
+        }
+        chip.addView(text(label.uppercase(), 9f, withAlpha(Palette.PS5_ICE, 235), true))
+        chip.addView(
+            text(value, 13f, Color.WHITE, true).apply {
+                setPadding(0, dpi(3), 0, 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+        )
+        return chip
+    }
+
+    /**
+     * One configurable option row. [overridden] marks a per-game override that shadows
+     * the platform default; tapping the value pill opens the option chooser.
+     */
+    private fun buildSettingRow(
+        spec: SettingSpec,
+        currentLabel: String,
+        overridden: Boolean,
+        accent: Int,
+        footer: String? = null,
+        onChoose: () -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(withAlpha(Palette.GLASS_SOLID, 190), 16, Palette.STROKE, 1f)
+            setPadding(dpi(14), dpi(11), dpi(14), dpi(11))
+        }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(
+            text(spec.label, 13.5f, Color.WHITE, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        if (overridden) {
+            titleRow.addView(
+                text("CUSTOM", 8.5f, Color.WHITE, true).apply {
+                    background = rounded(withAlpha(accent, 225), 999)
+                    setPadding(dpi(7), dpi(2), dpi(7), dpi(2))
+                }
+            )
+        }
+        row.addView(titleRow)
+        row.addView(
+            text(footer ?: spec.detail, 10.5f, Palette.MUTED).apply {
+                setPadding(0, dpi(3), 0, dpi(8))
+            }
+        )
+        row.addView(
+            text("${currentLabel}  ▾", 12.5f, Palette.TEXT, true).apply {
+                gravity = Gravity.CENTER
+                background = rounded(withAlpha(accent, 200), 999, Palette.STROKE, 1f)
+                setPadding(dpi(16), dpi(8), dpi(16), dpi(8))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onChoose() }
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        return row
+    }
+
+    private fun chooseGameSetting(game: Game, platform: Platform, spec: SettingSpec) {
+        val platformDefaultLabel = spec.displayFor(settings.platformWire(platform.id, spec.key))
+        val labels = spec.values.map { display ->
+            if (display == platformDefaultLabel) "$display   (platform default)" else display
+        } + "Follow platform default"
+        AlertDialog.Builder(this)
+            .setTitle(spec.label)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < spec.values.size) {
+                    settings.setGameOverride(game.id, platform.id, spec.key, spec.values[which])
+                } else {
+                    settings.clearGameOverride(game.id, spec.key)
+                }
+                render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun choosePlatformSetting(platform: Platform, spec: SettingSpec) {
+        val labels = spec.values.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("${platform.name} · ${spec.label}")
+            .setItems(labels) { _, which ->
+                settings.setPlatformValue(platform.id, spec.key, spec.values[which])
+                render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun gameDetailScreen(): View {
+        val hPad = dpi(if (isLandscape) 28 else 16)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(hPad, dpi(6), hPad, dpi(28))
+        }
+        val game = detailGame
+        if (game == null) {
+            col.addView(glassCard().apply { addView(text("This game is no longer in the library.", 14f, Palette.TEXT, true)) })
+            return ScrollView(this).apply { addView(col) }
+        }
+        val platform = Catalog.platform(game.platformId)
+        val state = BackendManager.state(this, platform)
+        val bundled = BackendManager.bundledInfo(this, platform.id)
+        val installed = BackendManager.installedVersion(this, platform)
+        val overrideCount = settings.overrideCount(game.id, platform.id)
+
+        // Back / title row
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            ps5PillButton("‹ Library", primaryWhite = false) {
+                tab = TAB_LIBRARY
+                render()
+            }
+        )
+        header.addView(
+            text("GAME DETAILS", 10.5f, Palette.PS5_ICE, true).apply {
+                setPadding(dpi(14), 0, 0, 0)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        header.addView(
+            ps5PillButton("⚙ Platform Settings", primaryWhite = false) {
+                tab = TAB_SETUP
+                settingsPlatformId = platform.id
+                render()
+            }
+        )
+        col.addView(header)
+
+        // Hero: sharp icon + platform / format / size / status
+        val hero = LinearLayout(this).apply {
+            orientation = if (isLandscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            setPadding(0, dpi(16), 0, dpi(4))
+        }
+        val artSize = dpi(if (isLandscape) 190 else 132)
+        val artWrap = FrameLayout(this).apply {
+            background = rounded(withAlpha(platform.accent, 55), 22, withAlpha(platform.accent, 190), 1.4f)
+            clipRounded(22)
+            setPadding(dpi(8), dpi(8), dpi(8), dpi(8))
+        }
+        val art = ImageView(this)
+        art.bindGameArtwork(game, platform, 640, crisp = true)
+        artWrap.addView(art, FrameLayout.LayoutParams(artSize, artSize))
+        hero.addView(artWrap)
+
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            if (isLandscape) setPadding(dpi(20), 0, 0, 0) else setPadding(0, dpi(14), 0, 0)
+        }
+        info.addView(buildPlatformStatusBadge(platform))
+        info.addView(
+            text(game.title, 30f, Color.WHITE, true, shadow = true).apply {
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dpi(8), 0, dpi(10))
+            }
+        )
+
+        // Platform / format / size / core chips — "what platform is this game on?"
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val chips = listOf(
+            Triple("Platform", platform.name, platform.accent),
+            Triple("Backend Core", platform.backend, platform.accent),
+            Triple("Format", formatLabel(game), Palette.PS5_BLUE),
+            Triple("Size", Catalog.formatSize(game.sizeBytes), Palette.PS5_BLUE)
+        )
+        chips.forEachIndexed { idx, (label, value, accent) ->
+            chipRow.addView(
+                buildMetaChip(label, value, accent),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) leftMargin = dpi(7)
+                }
+            )
+        }
+        info.addView(chipRow)
+
+        val stateLabel = when (state) {
+            BackendManager.CoreState.ACTIVE -> "Core active${installed?.let { " · v${it.first}" } ?: ""}"
+            BackendManager.CoreState.UPDATE_READY -> "Bundled update ready"
+            BackendManager.CoreState.BUNDLED_READY -> "Built-in core ready to activate offline"
+            BackendManager.CoreState.EXTERNAL_ONLY -> "Core not installed yet"
+        }
+        info.addView(
+            text(
+                "$stateLabel${bundled?.let { " · ${Catalog.formatSize(it.sizeBytes)} embedded" } ?: ""}",
+                11f,
+                when (state) {
+                    BackendManager.CoreState.ACTIVE -> Palette.GOOD
+                    BackendManager.CoreState.EXTERNAL_ONLY -> Palette.WARN
+                    else -> Palette.PS5_ICE
+                }
+            ).apply { setPadding(0, dpi(10), 0, dpi(6)) }
+        )
+        info.addView(
+            text(game.realPath ?: game.uri, 10.5f, Palette.MUTED).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+            }
+        )
+        hero.addView(
+            info,
+            if (isLandscape) {
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            } else {
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+        )
+        col.addView(hero)
+
+        // Per-game configuration
+        val configHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dpi(20), 0, 0)
+        }
+        configHeader.addView(
+            text("PER-GAME CONFIG", 11f, Palette.PS5_ICE, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        if (overrideCount > 0) {
+            configHeader.addView(
+                text("$overrideCount override${if (overrideCount == 1) "" else "s"}", 10.5f, withAlpha(platform.accent, 240), true)
+            )
+        }
+        col.addView(configHeader)
+        col.addView(
+            text(
+                "These values apply to ${game.title} only and override the ${platform.name} platform defaults.",
+                11f,
+                Palette.MUTED
+            ).apply { setPadding(0, dpi(4), 0, dpi(12)) }
+        )
+
+        PlatformSettings.specs(platform.id).forEach { spec ->
+            val overridden = settings.hasOverride(game.id, spec.key)
+            val current = settings.effectiveDisplay(game.id, platform.id, spec.key)
+            val defaultLabel = spec.displayFor(settings.platformWire(platform.id, spec.key))
+            col.addView(
+                buildSettingRow(
+                    spec = spec,
+                    currentLabel = current,
+                    overridden = overridden,
+                    accent = platform.accent,
+                    footer = if (overridden) "Overrides platform default: $defaultLabel" else spec.detail,
+                    onChoose = { chooseGameSetting(game, platform, spec) }
+                ),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dpi(8) }
+            )
+        }
+
+        // Actions
+        val actions = LinearLayout(this).apply {
+            orientation = if (isLandscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            setPadding(0, dpi(14), 0, 0)
+        }
+        val playLabel = when (state) {
+            BackendManager.CoreState.ACTIVE, BackendManager.CoreState.UPDATE_READY -> "▶  Play ${game.title}"
+            BackendManager.CoreState.BUNDLED_READY -> "▶  Play  (Activate Core)"
+            BackendManager.CoreState.EXTERNAL_ONLY -> "▶  Play  (Download Core)"
+        }
+        val playBtn = ps5PillButton(playLabel, primaryWhite = true) { playGame(game) }.apply {
+            minWidth = dpi(230)
+        }
+        actions.addView(playBtn)
+        if (overrideCount > 0) {
+            actions.addView(
+                ps5PillButton("Reset Per-Game Config", primaryWhite = false) {
+                    settings.clearGameOverrides(game.id, platform.id)
+                    render()
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { if (isLandscape) leftMargin = dpi(10) else topMargin = dpi(10) }
+            )
+        }
+        if (state == BackendManager.CoreState.ACTIVE || state == BackendManager.CoreState.UPDATE_READY) {
+            actions.addView(
+                ps5PillButton("Open ${platform.backend} Menu", primaryWhite = false) {
+                    Launcher.openBackendSettings(this, platform)
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { if (isLandscape) leftMargin = dpi(10) else topMargin = dpi(10) }
+            )
+        }
+        col.addView(actions)
+
+        // Secondary maintenance actions
+        val tools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dpi(14), 0, 0)
+        }
+        tools.addView(ps5PillButton("Change Platform", primaryWhite = false) { showPlatformPickerDialog(game) })
+        tools.addView(
+            ps5PillButton("•••  More", primaryWhite = false) { showGameOptionsDialog(game) },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = dpi(8) }
+        )
+        col.addView(tools)
+
+        return ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(col)
+        }
+    }
+
+    // --------------------------------------------------------- Settings (per-platform panels)
+
+    private fun settingsScreen(): View {
+        val hPad = dpi(if (isLandscape) 28 else 16)
+        val platform = Catalog.platform(settingsPlatformId)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(hPad, dpi(6), hPad, dpi(28))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            text("Settings", 26f, Color.WHITE, true, shadow = true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        header.addView(ps5PillButton("‹ Back to PS5 Home", primaryWhite = false) {
+            store.markSetupDone()
+            tab = TAB_GAMES
+            render()
+        })
+        col.addView(header)
+        col.addView(
+            text(
+                "Per-platform configuration for all 6 integrated backends. Each game can override " +
+                    "these defaults on its own Game Details screen.",
+                12f,
+                Palette.SUBTEXT
+            ).apply { setPadding(0, dpi(4), 0, dpi(14)) }
+        )
+
+        // Platform selector
+        val selector = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        Catalog.platforms.forEachIndexed { idx, p ->
+            val active = p.id == platform.id
+            selector.addView(
+                text(p.shortBadge, 11.5f, if (active) Color.WHITE else Palette.SUBTEXT, bold = active).apply {
+                    gravity = Gravity.CENTER
+                    background = if (active) rounded(p.accent, 999, Color.WHITE, 1f)
+                    else rounded(withAlpha(Palette.GLASS_SOLID, 160), 999, Palette.STROKE)
+                    setPadding(dpi(14), dpi(8), dpi(14), dpi(8))
+                    isClickable = true
+                    setOnClickListener {
+                        settingsPlatformId = p.id
+                        render()
+                    }
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) leftMargin = dpi(6)
+                }
+            )
+        }
+        col.addView(selector)
+
+        // Platform panel
+        val panel = glassCard(radiusDp = 20, padDp = 16).apply {
+            setPadding(dpi(16), dpi(16), dpi(16), dpi(16))
+        }
+        panel.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }.also { row ->
+                row.addView(
+                    text(platform.shortBadge, 10.5f, Color.WHITE, true).apply {
+                        background = rounded(platform.accent, 999)
+                        setPadding(dpi(9), dpi(3), dpi(9), dpi(3))
+                    }
+                )
+                row.addView(
+                    text("  ${platform.name}  ·  ${platform.backend}", 16f, Color.WHITE, true),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                row.addView(
+                    text(
+                        when (BackendManager.state(this, platform)) {
+                            BackendManager.CoreState.ACTIVE -> "ACTIVE"
+                            BackendManager.CoreState.UPDATE_READY -> "UPDATE READY"
+                            BackendManager.CoreState.BUNDLED_READY -> "BUILT-IN"
+                            BackendManager.CoreState.EXTERNAL_ONLY -> "NOT INSTALLED"
+                        },
+                        10f,
+                        if (BackendManager.state(this, platform) == BackendManager.CoreState.ACTIVE) Palette.GOOD else Palette.WARN,
+                        true
+                    )
+                )
+            }
+        )
+        panel.addView(
+            text(platform.requirements, 11f, Palette.MUTED).apply { setPadding(0, dpi(8), 0, dpi(4)) }
+        )
+        panel.addView(
+            text("Formats: ${platform.formatsHint}", 10.5f, Palette.MUTED).apply {
+                setPadding(0, 0, 0, dpi(14))
+            }
+        )
+
+        PlatformSettings.specs(platform.id).forEach { spec ->
+            panel.addView(
+                buildSettingRow(
+                    spec = spec,
+                    currentLabel = settings.platformDisplay(platform.id, spec.key),
+                    overridden = false,
+                    accent = platform.accent,
+                    onChoose = { choosePlatformSetting(platform, spec) }
+                ),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dpi(8) }
+            )
+        }
+
+        val panelActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dpi(8), 0, 0)
+        }
+        panelActions.addView(
+            ps5PillButton("Reset ${platform.shortBadge} Defaults", primaryWhite = false) {
+                settings.resetPlatform(platform.id)
+                render()
+            }
+        )
+        when (BackendManager.state(this, platform)) {
+            BackendManager.CoreState.BUNDLED_READY -> panelActions.addView(
+                ps5PillButton("Activate Offline Core", primaryWhite = true) {
+                    requestAndActivateCore(platform, queuedGame = null)
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { leftMargin = dpi(8) }
+            )
+            BackendManager.CoreState.ACTIVE, BackendManager.CoreState.UPDATE_READY -> panelActions.addView(
+                ps5PillButton("Open Core Menu", primaryWhite = false) {
+                    Launcher.openBackendSettings(this, platform)
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { leftMargin = dpi(8) }
+            )
+            else -> Unit
+        }
+        panel.addView(panelActions)
+        col.addView(panel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dpi(14) })
+
+        // System / permissions
+        val system = glassCard(radiusDp = 20, padDp = 16).apply {
+            setPadding(dpi(16), dpi(16), dpi(16), dpi(16))
+        }
+        system.addView(text("SYSTEM & LIBRARY", 10.5f, Palette.PS5_ICE, true))
+        fun systemRow(title: String, ok: Boolean, detail: String, actionText: String?, action: (() -> Unit)?) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dpi(9), 0, dpi(9))
+            }
+            row.addView(
+                text(if (ok) "●" else "○", 15f, if (ok) Palette.GOOD else Palette.WARN, true),
+                LinearLayout.LayoutParams(dpi(22), ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(text(title, 13.5f, Color.WHITE, true))
+            info.addView(text(detail, 10.5f, Palette.MUTED))
+            row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (actionText != null && action != null) {
+                row.addView(ps5PillButton(actionText, primaryWhite = !ok) { action() })
+            }
+            system.addView(row)
+        }
+        systemRow(
+            "All-Files Storage Access",
+            hasFileAccess(),
+            "Lets AnyOS and every backend read game dumps and extract icons.",
+            if (hasFileAccess()) "Manage" else "Grant",
+            ::requestFileAccess
+        )
+        systemRow(
+            "Built-in Core Activation",
+            BackendManager.canRequestPackageInstalls(this),
+            "One-time permission so AnyOS can install its embedded backend APKs offline.",
+            if (BackendManager.canRequestPackageInstalls(this)) null else "Allow",
+            { BackendManager.openInstallPermissionSettings(this) }
+        )
+        systemRow(
+            "Game Library",
+            store.games.isNotEmpty(),
+            "${store.games.size} titles across all 6 platforms.",
+            "Import",
+            ::pickFolder
+        )
+        val activeCores = Catalog.platforms.count { Launcher.isInstalled(this, it) }
+        systemRow(
+            "Activated Backends",
+            activeCores == Catalog.platforms.size,
+            "$activeCores / ${Catalog.platforms.size} cores active on this device.",
+            "Cores",
+            { tab = TAB_CORES; render() }
+        )
+        col.addView(system, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dpi(14) })
+
+        return ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(col)
+        }
+    }
+
     private fun setupScreen(): View {
         val hPad = dpi(if (isLandscape) 28 else 16)
         val col = LinearLayout(this).apply {
@@ -1391,7 +2003,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
 
     private fun executeDirectLaunch(game: Game, platform: Platform) {
         store.markPlayed(game.id)
-        Launcher.launchGame(this, game, platform).onSuccess {
+        Launcher.launchGame(this, game, platform, settings).onSuccess {
             Toast.makeText(
                 this,
                 "Launching ${game.title} via ${platform.backend}",
@@ -1497,6 +2109,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
         val platform = Catalog.platform(game.platformId)
         val entries = mutableListOf<Pair<String, () -> Unit>>()
 
+        entries.add("Game Details & Per-Game Config" to { openGameDetail(game) })
         entries.add("Play via ${platform.backend}" to { playGame(game) })
         entries.add("Change Platform (currently ${platform.name})" to { showPlatformPickerDialog(game) })
         entries.add("Set Custom Game Icon…" to {
@@ -1541,7 +2154,9 @@ class MainActivity : Activity(), BackendManager.InstallListener {
         AlertDialog.Builder(this)
             .setTitle("Select Platform Backend")
             .setItems(labels) { _, which ->
-                store.setPlatform(game.id, Catalog.platforms[which].id)
+                val picked = Catalog.platforms[which]
+                store.setPlatform(game.id, picked.id)
+                settings.bindGame(game.id, picked.id)
                 render()
             }
             .show()
@@ -1656,7 +2271,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
         }
 
         if (keyCode == KeyEvent.KEYCODE_BACK && tab != TAB_GAMES) {
-            tab = TAB_GAMES
+            tab = if (tab == TAB_DETAIL) TAB_LIBRARY else TAB_GAMES
             render()
             return true
         }
@@ -1817,6 +2432,7 @@ class MainActivity : Activity(), BackendManager.InstallListener {
         const val TAB_MEDIA = 2
         const val TAB_CORES = 3
         const val TAB_SETUP = 4
+        const val TAB_DETAIL = 5
 
         const val REQ_FOLDER = 10
         const val REQ_PERMISSION = 11

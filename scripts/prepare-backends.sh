@@ -10,7 +10,7 @@ set -euo pipefail
 #   ./scripts/prepare-backends.sh ps5              # Build patched KytyPS5 Plus APK -> ps5.apk
 #   ./scripts/prepare-backends.sh pc               # Build GameHub Lite Plus APK -> pc.apk
 #   ./scripts/prepare-backends.sh ios              # Build patched HyperHLE Reborn APK -> ios.apk
-#   ./scripts/prepare-backends.sh ps4              # Fetch Bachata S4+ APK -> ps4.apk
+#   ./scripts/prepare-backends.sh ps4              # Build Bachata S4+ + Direct-Boot trampoline -> ps4.apk
 #   ./scripts/prepare-backends.sh xbox             # Fetch official signed X360 Mobile APK -> xbox.apk
 #   ./scripts/prepare-backends.sh switch           # Fetch Eden SX2A APK -> switch.apk
 #   ./scripts/prepare-backends.sh manifest         # Generate manifest.json from staged APKs
@@ -21,6 +21,14 @@ WORK_ROOT="${ANYOS_BACKENDS_WORK_DIR:-/tmp/anyos-backend-build}"
 ANDROID_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
 
 mkdir -p "$OUT_DIR" "$WORK_ROOT"
+
+# Network fetches on GitHub-hosted runners occasionally drop the connection;
+# retry with backoff instead of failing the whole All-in-One build.
+fetch() {
+  local url="$1" out="$2"
+  curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors \
+    --connect-timeout 30 --max-time 1800 "$url" -o "$out"
+}
 
 ensure_sdkmanager() {
   if [ -x "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
@@ -105,7 +113,7 @@ build_ps5() {
   rm -rf "$work" && mkdir -p "$work/native/3rdparty/SDL3" "$work/native/3rdparty/libadrenotools/src/hook"
 
   local base_apk="$work/KytyPS5-Plus-0.1.0.apk"
-  curl -fsSL "https://github.com/erickmendes22/KytyPS5Plus-Android/releases/download/0.1.0/KytyPS5-Plus-0.1.0.apk" -o "$base_apk"
+  fetch "https://github.com/erickmendes22/KytyPS5Plus-Android/releases/download/0.1.0/KytyPS5-Plus-0.1.0.apk" "$base_apk"
 
   unzip -q "$base_apk" "lib/arm64-v8a/*" -d "$work/extracted"
   cp -f "$work/extracted/lib/arm64-v8a/libmain.so" "$work/native/libmain.so"
@@ -145,7 +153,7 @@ build_pc() {
 
   pushd "$work" >/dev/null
   mkdir -p apk
-  curl -fsSL "https://github.com/Producdevity/gamehub-lite/releases/download/v5.1.0-patch/GameHub-5.1.0.apk" -o apk/GameHub-5.1.0.apk
+  fetch "https://github.com/Producdevity/gamehub-lite/releases/download/v5.1.0-patch/GameHub-5.1.0.apk" apk/GameHub-5.1.0.apk
 
   if ls extension/*.java >/dev/null 2>&1; then
     local android_jar="$ANDROID_SDK/platforms/android-34/android.jar"
@@ -175,13 +183,20 @@ build_ios() {
 
   # Fetch upstream Android release zip (provides bundled CJK fonts + fallback native libs if Rust NDK build is skipped)
   local rel_zip="$work/HyperHLE_Android_AArch64.zip"
-  curl -fsSL "https://github.com/KlugKlugTG/HyperHLE-Reborn/releases/download/v1.4.10/HyperHLE_Android_AArch64.zip" -o "$rel_zip"
+  fetch "https://github.com/KlugKlugTG/HyperHLE-Reborn/releases/download/v1.4.10/HyperHLE_Android_AArch64.zip" "$rel_zip"
   mkdir -p "$work/rel"
   unzip -q "$rel_zip" -d "$work/rel"
   local upstream_apk
   upstream_apk="$(find "$work/rel" -name '*.apk' | head -n 1)"
 
   cp -a "$ROOT_DIR/backends/hyperhle-reborn/." "$work/src/"
+
+  # src/paths.rs uses include_str!("../HyperHLE_apps/README.txt"); the Rust
+  # compile fails outright if the file is not present in the checkout.
+  mkdir -p "$work/src/HyperHLE_apps"
+  if [ ! -f "$work/src/HyperHLE_apps/README.txt" ]; then
+    echo "Drop .ipa / .app bundles here to run them in HyperHLE." > "$work/src/HyperHLE_apps/README.txt"
+  fi
 
   # Restore full font set from upstream APK assets into touchHLE_fonts/
   mkdir -p "$work/apk_assets"
@@ -210,7 +225,7 @@ build_ios() {
     hydrate_pinned vendor/SDL https://github.com/libsdl-org/SDL.git 07d0f51fa292895443f563f0cbde4cb3802d87fa
 
     if [ ! -d vendor/boost ]; then
-      curl -fsSL -o "$work/boost.7z" "https://archives.boost.io/release/1.81.0/source/boost_1_81_0.7z"
+      fetch "https://archives.boost.io/release/1.81.0/source/boost_1_81_0.7z" "$work/boost.7z"
       7z -ovendor x "$work/boost.7z" >/dev/null
       mv vendor/boost_1_81_0 vendor/boost
     fi
@@ -310,10 +325,276 @@ PY
   echo "=== [iOS] Ready: $OUT_DIR/ios.apk ($(du -h "$OUT_DIR/ios.apk" | cut -f1)) ==="
 }
 
-fetch_ps4() {
-  echo "=== [PS4] Fetching Bachata S4+ v0.2.7 APK ==="
-  curl -fsSL "https://github.com/erickmendes22/Bachata-S4-Plus/releases/download/0.2.7/Bachata-S4-Plus-v0.2.7.apk" \
-    -o "$OUT_DIR/ps4.apk"
+PS4_BASE_URL="https://github.com/erickmendes22/Bachata-S4-Plus/releases/download/0.2.7/Bachata-S4-Plus-v0.2.7.apk"
+PS4_TRAMPOLINE_CLASS="com/anyos/bridge/Ps4DirectBootActivity"
+
+write_ps4_trampoline_smali() {
+  local dest="$1"
+  mkdir -p "$dest/com/anyos/bridge"
+  cat > "$dest/com/anyos/bridge/Ps4DirectBootActivity.smali" <<'SMALI'
+.class public Lcom/anyos/bridge/Ps4DirectBootActivity;
+.super Landroid/app/Activity;
+.source "Ps4DirectBootActivity.java"
+
+# AnyOS Direct-Boot trampoline injected into ps4.apk.
+# Receives the game to boot from AnyOS, powers up the internal EmulationService
+# session directly (no library / detail screen), then hands the UI to the
+# emulator Activity which attaches to that already-running session.
+
+# direct methods
+.method public constructor <init>()V
+    .locals 0
+    invoke-direct {p0}, Landroid/app/Activity;-><init>()V
+    return-void
+.end method
+
+.method protected onCreate(Landroid/os/Bundle;)V
+    .locals 10
+    invoke-super {p0, p1}, Landroid/app/Activity;->onCreate(Landroid/os/Bundle;)V
+
+    const-string v0, ""
+    move-object v3, v0   # gamePath
+    move-object v4, v0   # gameId
+    move-object v5, v0   # vulkanDriver
+    move-object v6, v0   # sessionName
+
+    invoke-virtual {p0}, Landroid/app/Activity;->getIntent()Landroid/content/Intent;
+    move-result-object v1
+    if-eqz v1, :extras_done
+
+    :try_start_0
+    const-string v2, "game_path"
+    invoke-virtual {v1, v2}, Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    if-eqz v2, :gp_done
+    move-object v3, v2
+    :gp_done
+
+    const-string v2, "game_id"
+    invoke-virtual {v1, v2}, Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    if-eqz v2, :gi_done
+    move-object v4, v2
+    :gi_done
+
+    const-string v2, "vulkan_driver"
+    invoke-virtual {v1, v2}, Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    if-eqz v2, :vd_done
+    move-object v5, v2
+    :vd_done
+
+    const-string v2, "title"
+    invoke-virtual {v1, v2}, Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    if-eqz v2, :tt_done
+    move-object v6, v2
+    :tt_done
+
+    # If no filesystem path was supplied fall back to the incoming data URI.
+    invoke-virtual {v3}, Ljava/lang/String;->length()I
+    move-result v2
+    if-nez v2, :path_ready
+    invoke-virtual {v1}, Landroid/content/Intent;->getData()Landroid/net/Uri;
+    move-result-object v2
+    if-eqz v2, :path_ready
+    invoke-virtual {v2}, Landroid/net/Uri;->toString()Ljava/lang/String;
+    move-result-object v2
+    if-eqz v2, :path_ready
+    const-string v7, "file://"
+    const-string v8, ""
+    invoke-virtual {v2, v7, v8}, Ljava/lang/String;->replace(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;
+    move-result-object v3
+    :path_ready
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    goto :extras_done
+    :catch_0
+    nop
+    :extras_done
+
+    # Persist the selected Vulkan driver where the PS4 core reads it.
+    :try_start_1
+    invoke-virtual {v5}, Ljava/lang/String;->length()I
+    move-result v2
+    if-lez v2, :prefs_done
+    const-string v7, "emulator_settings"
+    const/4 v8, 0x0
+    invoke-virtual {p0, v7, v8}, Landroid/content/Context;->getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;
+    move-result-object v7
+    invoke-interface {v7}, Landroid/content/SharedPreferences;->edit()Landroid/content/SharedPreferences$Editor;
+    move-result-object v7
+    const-string v8, "vulkan_driver"
+    invoke-interface {v7, v8, v5}, Landroid/content/SharedPreferences$Editor;->putString(Ljava/lang/String;Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;
+    move-result-object v7
+    invoke-interface {v7}, Landroid/content/SharedPreferences$Editor;->apply()V
+    :prefs_done
+    :try_end_1
+    .catch Ljava/lang/Throwable; {:try_start_1 .. :try_end_1} :catch_1
+
+    goto :prefs_ok
+    :catch_1
+    nop
+    :prefs_ok
+
+    # 1) Bring up the emulator UI task so it attaches to the session below.
+    :try_start_2
+    new-instance v7, Landroid/content/Intent;
+    const-string v8, "android.intent.action.MAIN"
+    invoke-direct {v7, v8}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+    invoke-virtual {p0}, Landroid/app/Activity;->getPackageName()Ljava/lang/String;
+    move-result-object v8
+    const-string v9, "com.bachatas4.android.MainActivity"
+    invoke-virtual {v7, v8, v9}, Landroid/content/Intent;->setClassName(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+    const/high16 v8, 0x10000000
+    invoke-virtual {v7, v8}, Landroid/content/Intent;->addFlags(I)Landroid/content/Intent;
+    const-string v8, "anyos_direct_boot"
+    const/4 v9, 0x1
+    invoke-virtual {v7, v8, v9}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Z)Landroid/content/Intent;
+    invoke-virtual {p0, v7}, Landroid/app/Activity;->startActivity(Landroid/content/Intent;)V
+    :try_end_2
+    .catch Ljava/lang/Throwable; {:try_start_2 .. :try_end_2} :catch_2
+
+    goto :main_started
+    :catch_2
+    nop
+    :main_started
+
+    # 2) Start the internal emulation session straight from the game path.
+    :try_start_3
+    new-instance v7, Landroid/content/Intent;
+    const-string v8, "com.bachatas4.android.action.START_EMULATION"
+    invoke-direct {v7, v8}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+    invoke-virtual {p0}, Landroid/app/Activity;->getPackageName()Ljava/lang/String;
+    move-result-object v8
+    const-string v9, "com.bachatas4.android.service.EmulationService"
+    invoke-virtual {v7, v8, v9}, Landroid/content/Intent;->setClassName(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+    const-string v8, "game_id"
+    invoke-virtual {v7, v8, v4}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+    const-string v8, "game_path"
+    invoke-virtual {v7, v8, v3}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+    const-string v8, "vulkan_driver"
+    invoke-virtual {v7, v8, v5}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+    const-string v8, "title"
+    invoke-virtual {v7, v8, v6}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+    invoke-virtual {p0, v7}, Landroid/content/Context;->startService(Landroid/content/Intent;)Landroid/content/ComponentName;
+    :try_end_3
+    .catch Ljava/lang/Throwable; {:try_start_3 .. :try_end_3} :catch_3
+
+    goto :session_started
+    :catch_3
+    nop
+    :session_started
+
+    invoke-virtual {p0}, Landroid/app/Activity;->finish()V
+    return-void
+.end method
+SMALI
+}
+
+inject_ps4_trampoline() {
+  local decoded="$1"
+  local smali_root
+  smali_root="$(ls -1d "$decoded"/smali_classes* 2>/dev/null | sort -V | tail -n 1)"
+  [ -n "$smali_root" ] || smali_root="$decoded/smali"
+  [ -d "$smali_root" ] || return 1
+  write_ps4_trampoline_smali "$smali_root"
+  [ -f "$smali_root/com/anyos/bridge/Ps4DirectBootActivity.smali" ] || return 1
+
+  python3 - "$decoded/AndroidManifest.xml" <<'PY'
+import sys
+from pathlib import Path
+
+manifest = Path(sys.argv[1])
+xml = manifest.read_text(encoding="utf-8")
+if "com.anyos.bridge.Ps4DirectBootActivity" in xml:
+    raise SystemExit(0)
+activity = """        <activity
+            android:name="com.anyos.bridge.Ps4DirectBootActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.anyos.bridge.PS4_DIRECT_BOOT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity>
+"""
+if "</application>" not in xml:
+    raise SystemExit("AndroidManifest.xml has no </application>")
+xml = xml.replace("</application>", activity + "    </application>", 1)
+manifest.write_text(xml, encoding="utf-8")
+PY
+}
+
+repack_stored_native_libs() {
+  # apktool re-compresses lib/*.so; Bachata ships them uncompressed with
+  # extractNativeLibs=false, so restore stored (4-byte aligned) native libs.
+  local unsigned="$1" stored="$2"
+  local stage
+  stage="$(mktemp -d)"
+  unzip -q "$unsigned" -d "$stage"
+  rm -rf "$stage/META-INF"
+  find "$stage" -maxdepth 1 -name '*.RSA' -o -maxdepth 1 -name '*.SF' -o -maxdepth 1 -name '*.MF' | xargs -r rm -f
+  rm -f "$stored"
+  ( cd "$stage" && zip -q -r -X "$stored" . -x "lib/*" )
+  if [ -d "$stage/lib" ]; then
+    ( cd "$stage" && find lib -type f | sed 's#^#/#' > /tmp/anyos-ps4-libs.txt && zip -q -0 -X "$stored" -@ < /tmp/anyos-ps4-libs.txt )
+  fi
+  rm -rf "$stage" /tmp/anyos-ps4-libs.txt
+}
+
+build_ps4() {
+  echo "=== [PS4] Building Bachata S4+ with AnyOS Direct-Boot trampoline ==="
+  ensure_apktool
+  local work="$WORK_ROOT/ps4"
+  rm -rf "$work" && mkdir -p "$work"
+
+  local base_apk="$work/base.apk"
+  fetch "$PS4_BASE_URL" "$base_apk"
+
+  local zipalign apksigner ks
+  zipalign="$(find_build_tool zipalign)"
+  apksigner="$(find_build_tool apksigner)"
+  ks="$(ensure_debug_keystore)"
+
+  if ! apktool d -f "$base_apk" -o "$work/decoded" >/dev/null 2>&1; then
+    echo "::warning::PS4 apktool decode failed — shipping unpatched ps4.apk (no direct boot)"
+    cp -f "$base_apk" "$OUT_DIR/ps4.apk"
+    rm -rf "$work"
+    return 0
+  fi
+
+  if ! inject_ps4_trampoline "$work/decoded"; then
+    echo "::warning::PS4 trampoline injection failed — shipping unpatched ps4.apk (no direct boot)"
+    cp -f "$base_apk" "$OUT_DIR/ps4.apk"
+    rm -rf "$work"
+    return 0
+  fi
+
+  if ! apktool b "$work/decoded" -o "$work/unsigned.apk" >/dev/null 2>&1; then
+    echo "::warning::PS4 apktool rebuild failed — shipping unpatched ps4.apk (no direct boot)"
+    cp -f "$base_apk" "$OUT_DIR/ps4.apk"
+    rm -rf "$work"
+    return 0
+  fi
+
+  repack_stored_native_libs "$work/unsigned.apk" "$work/stored.apk"
+  "$zipalign" -f -p 4 "$work/stored.apk" "$work/aligned.apk"
+  "$apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android \
+    --ks-key-alias androiddebugkey --out "$OUT_DIR/ps4.apk" "$work/aligned.apk"
+
+  local aapt2
+  aapt2="$(find_build_tool aapt2)"
+  if ! "$aapt2" dump xmltree --file AndroidManifest.xml "$OUT_DIR/ps4.apk" \
+    | grep -q "Ps4DirectBootActivity"; then
+    echo "::warning::PS4 trampoline missing from rebuilt manifest — falling back to unpatched APK"
+    cp -f "$base_apk" "$OUT_DIR/ps4.apk"
+  fi
+
+  rm -rf "$work"
   echo "=== [PS4] Ready: $OUT_DIR/ps4.apk ($(du -h "$OUT_DIR/ps4.apk" | cut -f1)) ==="
 }
 
@@ -323,7 +604,7 @@ fetch_xbox() {
   url="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["releases"][0]["apk"]["url"])' "$ROOT_DIR/backends/x360-mobile/update-manifest.json")"
   local expected_sha
   expected_sha="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["releases"][0]["apk"]["sha256"])' "$ROOT_DIR/backends/x360-mobile/update-manifest.json")"
-  curl -fsSL "$url" -o "$OUT_DIR/xbox.apk"
+  fetch "$url" "$OUT_DIR/xbox.apk"
   local actual_sha
   actual_sha="$(sha256sum "$OUT_DIR/xbox.apk" | awk '{print $1}')"
   if [ "$actual_sha" != "$expected_sha" ]; then
@@ -335,8 +616,8 @@ fetch_xbox() {
 
 fetch_switch() {
   echo "=== [Switch] Fetching Eden SX2A v0.3.3 APK ==="
-  curl -fsSL "https://github.com/JaviiDeveloper/eden-nx2-android/releases/download/nx2-android-v0.3.3/eden-sx2a-v0.3.3.apk" \
-    -o "$OUT_DIR/switch.apk"
+  fetch "https://github.com/JaviiDeveloper/eden-nx2-android/releases/download/nx2-android-v0.3.3/eden-sx2a-v0.3.3.apk" \
+    "$OUT_DIR/switch.apk"
   echo "=== [Switch] Ready: $OUT_DIR/switch.apk ($(du -h "$OUT_DIR/switch.apk" | cut -f1)) ==="
 }
 
@@ -404,11 +685,12 @@ case "$cmd" in
   ps5) build_ps5 ;;
   pc) build_pc ;;
   ios) build_ios ;;
-  ps4) fetch_ps4 ;;
+  ps4) build_ps4 ;;
   xbox) fetch_xbox ;;
   switch) fetch_switch ;;
   fetch-prebuilt)
-    fetch_ps4
+    # PS4 is built in-tree now (apktool + direct-boot trampoline), only the
+    # signed third-party Xbox / Switch releases are fetched verbatim.
     fetch_xbox
     fetch_switch
     ;;
@@ -416,8 +698,8 @@ case "$cmd" in
   all)
     build_ps5
     build_pc
+    build_ps4
     build_ios
-    fetch_ps4
     fetch_xbox
     fetch_switch
     generate_manifest

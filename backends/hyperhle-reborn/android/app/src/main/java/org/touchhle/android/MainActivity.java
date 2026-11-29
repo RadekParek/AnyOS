@@ -45,7 +45,10 @@ public class MainActivity extends SDLActivity {
     private static android.net.wifi.WifiManager.MulticastLock multicastLock;
 
     public static final String EXTRA_GAME_PATH = "org.hyperhle.reborn.extra.GAME_PATH";
+    // AnyOS integration: per-platform / per-game touchHLE CLI flags.
+    public static final String EXTRA_ANYOS_FLAGS = "anyos_flags";
     private String pendingLaunchPath = null;
+    private String[] anyosLaunchFlags = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -442,6 +445,11 @@ public class MainActivity extends SDLActivity {
             Intent restart = new Intent(this, MainActivity.class);
             restart.setAction("org.hyperhle.reborn.LAUNCH_GAME");
             restart.putExtra(EXTRA_GAME_PATH, nextPath);
+            String carriedFlags = getIntent() != null
+                    ? getIntent().getStringExtra(EXTRA_ANYOS_FLAGS) : null;
+            if (carriedFlags != null && !carriedFlags.isEmpty()) {
+                restart.putExtra(EXTRA_ANYOS_FLAGS, carriedFlags);
+            }
             restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             finish();
             startActivity(restart);
@@ -455,9 +463,53 @@ public class MainActivity extends SDLActivity {
             pendingLaunchPath = resolveIncomingLaunch(getIntent());
         }
         if (pendingLaunchPath != null && !pendingLaunchPath.isEmpty()) {
-            return new String[]{ pendingLaunchPath };
+            return mergeAnyOsFlags(new String[]{ pendingLaunchPath });
         }
         return new String[0];
+    }
+
+    /**
+     * AnyOS integration: append the user's HyperHLE settings (per-platform defaults or
+     * per-game overrides) as real touchHLE CLI flags, e.g.
+     * `--landscape-left --scale-hack=2 --deadzone=0.1 --fps-limit=60`.
+     * touchHLE accepts options before or after the bundle path, so the game still
+     * boots directly into gameplay with the requested tuning.
+     */
+    private String[] mergeAnyOsFlags(String[] base) {
+        String[] flags = resolveAnyOsFlags(getIntent());
+        if (flags.length == 0) return base;
+        String[] merged = new String[base.length + flags.length];
+        System.arraycopy(base, 0, merged, 0, base.length);
+        System.arraycopy(flags, 0, merged, base.length, flags.length);
+        Log.i(TAG, "AnyOS launch flags: " + android.text.TextUtils.join(" ", flags));
+        return merged;
+    }
+
+    private String[] resolveAnyOsFlags(Intent intent) {
+        if (anyosLaunchFlags != null) return anyosLaunchFlags;
+        java.util.List<String> parsed = new java.util.ArrayList<>();
+        String raw = null;
+        if (intent != null) {
+            raw = intent.getStringExtra(EXTRA_ANYOS_FLAGS);
+            if (raw == null || raw.trim().isEmpty()) {
+                raw = intent.getStringExtra("launch_flags");
+            }
+        }
+        if (raw != null) {
+            for (String line : raw.split("[\\r\\n]+")) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()) continue;
+                if (trimmed.startsWith("-") && trimmed.contains(" ")) {
+                    for (String part : trimmed.split("\\s+")) {
+                        if (!part.isEmpty()) parsed.add(part);
+                    }
+                } else {
+                    parsed.add(trimmed);
+                }
+            }
+        }
+        anyosLaunchFlags = parsed.toArray(new String[0]);
+        return anyosLaunchFlags;
     }
 
     private String resolveIncomingLaunch(Intent intent) {

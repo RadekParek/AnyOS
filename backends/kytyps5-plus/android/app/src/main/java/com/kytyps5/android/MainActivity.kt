@@ -113,6 +113,8 @@ class MainActivity : Activity() {
             // Let the user grant all-files access first; keep MainActivity open.
             return false
         }
+        // AnyOS integration: apply per-platform + per-game settings before booting.
+        AnyOsLaunchOverrides.apply(settings, incoming, resolvedFolder.absolutePath)
         worker.execute {
             runCatching { DefaultGpuDriverSetup(this, settings, drivers.store).apply() }
             mainHandler.post {

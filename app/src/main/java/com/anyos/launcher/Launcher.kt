@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import java.io.File
 
 /**
@@ -29,9 +30,16 @@ object Launcher {
         return runCatching { context.startActivity(intent) }.isSuccess
     }
 
-    fun launchGame(context: Context, game: Game, platform: Platform): Result<Unit> = runCatching {
+    fun launchGame(
+        context: Context,
+        game: Game,
+        platform: Platform,
+        settings: SettingsStore? = null
+    ): Result<Unit> = runCatching {
         val pkg = BackendManager.findInstalledPackage(context, platform)
             ?: throw IllegalStateException("${platform.backend} is not activated yet")
+        settings?.bindGame(game.id, platform.id)
+        val tuned = settings?.let { tunedExtras(it, game, platform) } ?: Bundle()
 
         val realPath = game.realPath?.takeIf { it.isNotBlank() }
         val realFile = realPath?.let { File(it) }
@@ -57,13 +65,13 @@ object Launcher {
         val baseFlags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
 
         val candidates: List<Intent> = when (platform.id) {
-            "ios" -> buildIosIntents(pkg, shareableUri, realPath, baseFlags)
-            "ps5" -> buildPs5Intents(pkg, shareableUri, realPath, baseFlags)
-            "switch" -> buildSwitchIntents(pkg, game, shareableUri, realPath, baseFlags)
-            "pc" -> buildPcIntents(pkg, game, shareableUri, realPath, baseFlags)
-            "xbox" -> buildGenericViewIntents(context, platform.id, pkg, shareableUri, realPath, baseFlags)
-            "ps4" -> buildPs4Intents(context, pkg, shareableUri, realPath, baseFlags)
-            else -> buildGenericViewIntents(context, platform.id, pkg, shareableUri, realPath, baseFlags)
+            "ios" -> buildIosIntents(pkg, shareableUri, realPath, baseFlags, tuned)
+            "ps5" -> buildPs5Intents(pkg, shareableUri, realPath, baseFlags, tuned)
+            "switch" -> buildSwitchIntents(pkg, game, shareableUri, realPath, baseFlags, tuned)
+            "pc" -> buildPcIntents(pkg, game, shareableUri, realPath, baseFlags, tuned)
+            "xbox" -> buildGenericViewIntents(context, platform.id, pkg, shareableUri, realPath, baseFlags, tuned)
+            "ps4" -> buildPs4Intents(context, pkg, shareableUri, realPath, baseFlags, tuned)
+            else -> buildGenericViewIntents(context, platform.id, pkg, shareableUri, realPath, baseFlags, tuned)
         }
 
         for (candidate in candidates) {
@@ -74,6 +82,7 @@ object Launcher {
         val fallback = context.packageManager.getLaunchIntentForPackage(pkg)
             ?: throw IllegalStateException("Unable to start ${platform.backend} ($pkg)")
         fallback.addFlags(baseFlags)
+        fallback.putExtras(tuned)
         if (shareableUri.scheme == "content") fallback.data = shareableUri
         realPath?.let {
             fallback.putExtra("game_path", it)
@@ -86,11 +95,13 @@ object Launcher {
         pkg: String,
         uri: Uri,
         realPath: String?,
-        flags: Int
+        flags: Int,
+        tuned: Bundle
     ): List<Intent> {
         val direct = Intent("org.hyperhle.reborn.LAUNCH_GAME").apply {
             component = ComponentName(pkg, "org.touchhle.android.MainActivity")
             if (uri.scheme == "content" || uri.scheme == "file") data = uri
+            putExtras(tuned)
             realPath?.let {
                 putExtra("org.hyperhle.reborn.extra.GAME_PATH", it)
                 putExtra("game_path", it)
@@ -113,10 +124,12 @@ object Launcher {
         pkg: String,
         uri: Uri,
         realPath: String?,
-        flags: Int
+        flags: Int,
+        tuned: Bundle
     ): List<Intent> {
         val direct = Intent("com.kytyps5.plus.LAUNCH_GAME").apply {
             component = ComponentName(pkg, "com.kytyps5.android.MainActivity")
+            putExtras(tuned)
             realPath?.let {
                 putExtra("com.kytyps5.android.extra.GAME_PATH", it)
                 putExtra("game_path", it)
@@ -141,12 +154,14 @@ object Launcher {
         game: Game,
         uri: Uri,
         realPath: String?,
-        flags: Int
+        flags: Int,
+        tuned: Bundle
     ): List<Intent> {
         val emuComp = ComponentName(pkg, "org.yuzu.yuzu_emu.activities.EmulationActivity")
         if ((game.isDirectory || (realPath != null && File(realPath).isDirectory)) && realPath != null) {
             val folderIntent = Intent(Intent.ACTION_VIEW).apply {
                 component = emuComp
+                putExtras(tuned)
                 putExtra("exefs_path", realPath)
                 addFlags(flags)
             }
@@ -154,12 +169,14 @@ object Launcher {
         }
         val romIntent = Intent(Intent.ACTION_VIEW).apply {
             component = emuComp
+            putExtras(tuned)
             setDataAndType(uri, "application/octet-stream")
             realPath?.let { putExtra("game_path", it) }
             addFlags(flags)
         }
         val pkgScopedView = Intent(Intent.ACTION_VIEW).apply {
             setPackage(pkg)
+            putExtras(tuned)
             setDataAndType(uri, "application/octet-stream")
             addFlags(flags)
         }
@@ -171,7 +188,8 @@ object Launcher {
         game: Game,
         uri: Uri,
         realPath: String?,
-        flags: Int
+        flags: Int,
+        tuned: Bundle
     ): List<Intent> {
         val list = mutableListOf<Intent>()
         val localId = game.localGameId
@@ -182,6 +200,7 @@ object Launcher {
                         pkg,
                         "com.xj.landscape.launcher.ui.gamedetail.GameDetailActivity"
                     )
+                    putExtras(tuned)
                     putExtra("localGameId", localId)
                     putExtra("id", localId)
                     putExtra("type", "0")
@@ -193,6 +212,7 @@ object Launcher {
         list.add(
             Intent(Intent.ACTION_VIEW).apply {
                 setPackage(pkg)
+                putExtras(tuned)
                 setDataAndType(uri, "*/*")
                 realPath?.let {
                     putExtra("game_path", it)
@@ -209,12 +229,29 @@ object Launcher {
         pkg: String,
         uri: Uri,
         realPath: String?,
-        flags: Int
+        flags: Int,
+        tuned: Bundle
     ): List<Intent> {
         val list = mutableListOf<Intent>()
+        // 1. AnyOS trampoline injected into ps4.apk: starts the internal
+        //    EmulationService session from the game path and skips the library UI.
+        list.add(
+            Intent("com.anyos.bridge.PS4_DIRECT_BOOT").apply {
+                component = ComponentName(pkg, "com.anyos.bridge.Ps4DirectBootActivity")
+                putExtras(tuned)
+                data = uri
+                realPath?.let {
+                    putExtra("game_path", it)
+                    putExtra("game_id", it)
+                }
+                putExtra("pkg_uri", uri.toString())
+                addFlags(flags)
+            }
+        )
         list.add(
             Intent(Intent.ACTION_VIEW).apply {
                 setPackage(pkg)
+                putExtras(tuned)
                 setDataAndType(uri, "*/*")
                 realPath?.let { putExtra("game_path", it) }
                 putExtra("pkg_uri", uri.toString())
@@ -227,6 +264,7 @@ object Launcher {
         list.add(
             Intent(Intent.ACTION_MAIN).apply {
                 component = ComponentName(pkg, actName)
+                putExtras(tuned)
                 data = uri
                 realPath?.let { putExtra("game_path", it) }
                 putExtra("pkg_uri", uri.toString())
@@ -242,12 +280,14 @@ object Launcher {
         pkg: String,
         uri: Uri,
         realPath: String?,
-        flags: Int
+        flags: Int,
+        tuned: Bundle
     ): List<Intent> {
         val list = mutableListOf<Intent>()
         list.add(
             Intent(Intent.ACTION_VIEW).apply {
                 setPackage(pkg)
+                putExtras(tuned)
                 setDataAndType(uri, "*/*")
                 realPath?.let {
                     putExtra("path", it)
@@ -263,6 +303,7 @@ object Launcher {
             list.add(
                 Intent(Intent.ACTION_VIEW).apply {
                     component = ComponentName(pkg, actName)
+                    putExtras(tuned)
                     setDataAndType(uri, "*/*")
                     realPath?.let {
                         putExtra("path", it)
@@ -275,6 +316,38 @@ object Launcher {
         }
         return list
     }
+
+    /**
+     * Resolves the effective per-game -> per-platform configuration and packs it
+     * into the exact intent extras / CLI flags each backend consumes.
+     */
+    private fun tunedExtras(settings: SettingsStore, game: Game, platform: Platform): Bundle =
+        Bundle().apply {
+            PlatformSettings.specs(platform.id).forEach { spec ->
+                val effective = settings.effectiveWire(game.id, platform.id, spec.key)
+                putString(spec.key, effective)
+                // Explicit per-game override flag so backends can scope it to this title.
+                if (settings.hasOverride(game.id, spec.key)) {
+                    putString("game_" + spec.key, effective)
+                }
+            }
+            // KytyPS5 Plus reads these exact names before launching GameActivity.
+            if (platform.id == "ps5") {
+                putString("hud_mode", settings.effectiveWire(game.id, "ps5", "hud"))
+            }
+            // HyperHLE Reborn consumes real touchHLE CLI flags.
+            if (platform.id == "ios") {
+                putString("anyos_flags", settings.iosCliFlags(game).joinToString("\n"))
+                putString("launch_flags", settings.iosCliFlags(game).joinToString(" "))
+            }
+            // GameHub Lite+ frame generation extras.
+            if (platform.id == "pc") {
+                putString("bh_frame_gen", settings.effectiveWire(game.id, "pc", "frame_gen"))
+                putString("bh_vulkan_driver", settings.effectiveWire(game.id, "pc", "vulkan_driver"))
+                putString("bh_dxvk", settings.effectiveWire(game.id, "pc", "dxvk_version"))
+            }
+            putBoolean("anyos_direct_boot", true)
+        }
 
     private fun tryStart(context: Context, intent: Intent): Boolean =
         runCatching {
