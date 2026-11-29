@@ -6,8 +6,8 @@ set -euo pipefail
 # The six bundled emulator APKs are essentially the entire size of AnyOS.
 # Upstream builds are universal: they carry native libraries for every Android
 # ABI, but phones only run ARM. Dropping the x86 / x86_64 / riscv64 / mips
-# slices removes 25-45% of the payload without touching anything an ARM phone
-# executes. armeabi-v7a (32-bit) and arm64-v8a (64-bit) are both kept.
+# slices removes a large part of the payload without touching anything an ARM
+# phone executes. armeabi-v7a (32-bit) and arm64-v8a (64-bit) are both kept.
 #
 # Every step is guarded: if a core cannot be re-packed and re-signed safely,
 # its original APK is kept untouched and the build carries on.
@@ -22,14 +22,14 @@ human() { numfmt --to=iec "$1" 2>/dev/null || echo "$1 B"; }
 
 find_build_tool() {
   local tool="$1"
-  if command -v "$tool" >/dev/null 2>&1; then
-    command -v "$tool"
-    return 0
-  fi
   local bt
   bt="$(ls -1d "$ANDROID_SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)"
   if [ -n "$bt" ] && [ -x "$bt/$tool" ]; then
     echo "$bt/$tool"
+    return 0
+  fi
+  if command -v "$tool" >/dev/null 2>&1; then
+    command -v "$tool"
     return 0
   fi
   return 1
@@ -49,7 +49,7 @@ ensure_debug_keystore() {
 }
 
 if [ ! -d "$OUT_DIR" ]; then
-  echo "No staged backends in $OUT_DIR - nothing to slim"
+  echo "::notice::no staged backends in $OUT_DIR - nothing to slim"
   exit 0
 fi
 
@@ -59,16 +59,33 @@ if [ -z "$ZIPALIGN" ] || [ -z "$APKSIGNER" ]; then
   echo "::warning::zipalign/apksigner not found - keeping backends as staged"
   exit 0
 fi
+echo "Using zipalign: $ZIPALIGN"
+echo "Using apksigner: $APKSIGNER"
 
-# -P (16 KB page alignment) needs build-tools 35+; older tools would silently
-# produce cores that cannot be mapped on Android 15+ 16 KB devices.
-if ! "$ZIPALIGN" 2>&1 | grep -q -- '-P <pagesize'; then
-  echo "::warning::zipalign has no -P <pagesize_kb>; skipping ABI pruning to keep 16 KB page alignment"
+mkdir -p "$WORK_ROOT/slim"
+
+# Probe -P 16 (16 KB page alignment, build-tools 35+) by running it: the flag
+# must be used when present or Android 15+ 16 KB devices cannot map the libs.
+probe="$WORK_ROOT/slim-probe"
+rm -rf "$probe"
+mkdir -p "$probe"
+printf 'anyos' > "$probe/probe.txt"
+(cd "$probe" && zip -q probe.zip probe.txt)
+
+ALIGN_ARGS=()
+if "$ZIPALIGN" -f -P 16 4 "$probe/probe.zip" "$probe/out.zip" >/dev/null 2>&1; then
+  ALIGN_ARGS=(-P 16 4)
+  echo "zipalign supports -P 16 (16 KB page alignment)"
+elif "$ZIPALIGN" -f -p "$probe/probe.zip" "$probe/out.zip" >/dev/null 2>&1; then
+  ALIGN_ARGS=(-p)
+  echo "::warning::zipalign has no -P 16 support; using 4 KB page alignment"
+else
+  echo "::warning::zipalign is unusable here - keeping backends as staged"
   exit 0
 fi
+rm -rf "$probe"
 
 KS="$(ensure_debug_keystore)"
-mkdir -p "$WORK_ROOT/slim"
 
 before_total=0
 after_total=0
@@ -91,6 +108,7 @@ for apk in "$OUT_DIR"/*.apk; do
 
   if [ "$keep_hit" -eq 0 ] || [ "${#drop[@]}" -eq 0 ]; then
     echo "  [$name] kept (ABIs: ${abis[*]:-none}, $(human "$before"))"
+    echo "::notice::[$name] ABIs: ${abis[*]:-none} | kept $(human "$before")"
     after_total=$((after_total + before))
     continue
   fi
@@ -109,13 +127,13 @@ for apk in "$OUT_DIR"/*.apk; do
 
   after="$before"
   ok=0
-  if "$ZIPALIGN" -f -P 16 4 "$work/pruned.apk" "$work/aligned.apk" >/dev/null 2>&1 \
+  if "$ZIPALIGN" -f "${ALIGN_ARGS[@]}" "$work/pruned.apk" "$work/aligned.apk" >/dev/null 2>&1 \
     && "$APKSIGNER" sign \
          --ks "$KS" --ks-pass pass:android --key-pass pass:android \
          --ks-key-alias androiddebugkey \
          --out "$work/signed.apk" "$work/aligned.apk" >/dev/null 2>&1 \
     && "$APKSIGNER" verify "$work/signed.apk" >/dev/null 2>&1 \
-    && "$ZIPALIGN" -c -P 16 4 "$work/signed.apk" >/dev/null 2>&1; then
+    && "$ZIPALIGN" -c "${ALIGN_ARGS[@]}" "$work/signed.apk" >/dev/null 2>&1; then
     ok=1
     after=$(stat -c%s "$work/signed.apk")
   fi
@@ -124,6 +142,7 @@ for apk in "$OUT_DIR"/*.apk; do
     && [ "$(unzip -Z1 "$work/signed.apk" | grep -c '^lib/' || true)" -gt 0 ]; then
     cp -f "$work/signed.apk" "$apk"
     echo "  [$name] $(human "$before") -> $(human "$after") (dropped: ${drop[*]}; kept: ${KEEP_ABIS})"
+    echo "::notice::[$name] ABIs: ${abis[*]:-none} | $(human "$before") -> $(human "$after"), dropped ${drop[*]}"
     after_total=$((after_total + after))
   else
     echo "::warning::[$name] could not be slimmed safely - keeping the original ($(human "$before"))"
@@ -135,3 +154,4 @@ done
 
 saved=$((before_total - after_total))
 echo "Backends: $(human "$before_total") -> $(human "$after_total") (saved $(human "$saved"))"
+echo "::notice::Backends $(human "$before_total") -> $(human "$after_total") (saved $(human "$saved"))"

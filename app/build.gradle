@@ -35,10 +35,12 @@ android {
         }
     }
 
-    // Bundled backend APKs are deliberately NOT excluded from compression.
-    // Each core APK stores its native libraries uncompressed internally, so
-    // deflating the asset here shrinks the shipped APK by ~20-30% with no
-    // runtime cost: BackendManager copies them with assets.open() streams.
+    // Core APKs are already self-compressed (their native libraries are stored
+    // deflated inside them), so re-deflating the asset saves nothing and only
+    // slows the build. Keep them stored and streamed by AssetManager.
+    androidResources {
+        noCompress 'apk', 'zip'
+    }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
