@@ -56,6 +56,11 @@ jobs:
             "platforms;android-34" "platforms;android-35" "platforms;android-36" \
             "build-tools;34.0.0" "build-tools;35.0.0" "ndk;25.2.9519653"
 
+      # Fast-fail guard: the AnyOS Kotlin sources are compiled before the long
+      # native backend builds so a typo never costs a full All-in-One run.
+      - name: Compile AnyOS app sources
+        run: ./scripts/ci-run.sh gradle :app:compileDebugKotlin --no-daemon --stacktrace
+
       - name: Install Rust Android target & cargo-ndk (HyperHLE native core)
         run: |
           rustup target add aarch64-linux-android
