@@ -1,0 +1,4 @@
+-keep class com.anyos.launcher.** { *; }
+-keep class androidx.documentfile.** { *; }
+-dontwarn org.jetbrains.annotations.**
+-keepattributes SourceFile,LineNumberTable
