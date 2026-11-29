@@ -60,8 +60,10 @@ if [ -z "$ZIPALIGN" ] || [ -z "$APKSIGNER" ]; then
   exit 0
 fi
 
-if ! "$ZIPALIGN" 2>&1 | grep -q -- '-P <pagesize>'; then
-  echo "::warning::zipalign has no -P <pagesize>; skipping ABI pruning to keep 16 KB page alignment"
+# -P (16 KB page alignment) needs build-tools 35+; older tools would silently
+# produce cores that cannot be mapped on Android 15+ 16 KB devices.
+if ! "$ZIPALIGN" 2>&1 | grep -q -- '-P <pagesize'; then
+  echo "::warning::zipalign has no -P <pagesize_kb>; skipping ABI pruning to keep 16 KB page alignment"
   exit 0
 fi
 
@@ -107,12 +109,13 @@ for apk in "$OUT_DIR"/*.apk; do
 
   after="$before"
   ok=0
-  if "$ZIPALIGN" -f -P 16 "$work/pruned.apk" "$work/aligned.apk" >/dev/null 2>&1 \
+  if "$ZIPALIGN" -f -P 16 4 "$work/pruned.apk" "$work/aligned.apk" >/dev/null 2>&1 \
     && "$APKSIGNER" sign \
          --ks "$KS" --ks-pass pass:android --key-pass pass:android \
          --ks-key-alias androiddebugkey \
          --out "$work/signed.apk" "$work/aligned.apk" >/dev/null 2>&1 \
-    && "$APKSIGNER" verify "$work/signed.apk" >/dev/null 2>&1; then
+    && "$APKSIGNER" verify "$work/signed.apk" >/dev/null 2>&1 \
+    && "$ZIPALIGN" -c -P 16 4 "$work/signed.apk" >/dev/null 2>&1; then
     ok=1
     after=$(stat -c%s "$work/signed.apk")
   fi
