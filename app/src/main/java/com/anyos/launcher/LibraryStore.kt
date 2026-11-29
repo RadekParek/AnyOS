@@ -2,6 +2,10 @@ package com.anyos.launcher
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
@@ -13,8 +17,11 @@ import java.util.UUID
 
 /**
  * Persistent local library backed by SharedPreferences + cached extracted artwork.
- * Recognizes single-file ROMs and console folder dumps (PS5 sce_sys/param.json,
- * PS4 sce_sys/param.sfo, Switch 2 exefs/romfs, iOS .ipa/.app, Xbox default.xex, PC .exe).
+ *
+ * Recognises single-file ROMs and console folder dumps (PS5 sce_sys/param.json,
+ * PS4 sce_sys/param.sfo, Switch 2 exefs/romfs, iOS .ipa/.app, Xbox default.xex,
+ * PC .exe) plus plain Android packages (.apk / .xapk / .apks, 32-bit or 64-bit)
+ * and anything downloaded from the built-in store.
  */
 class LibraryStore(private val context: Context) {
 
@@ -24,12 +31,24 @@ class LibraryStore(private val context: Context) {
     var games: MutableList<Game> = load()
         private set
 
+    /** Human readable result of the last import, so the UI can explain itself. */
+    @Volatile
+    var lastImportReport: String = ""
+        private set
+
+    private var scanFailures = 0
+
     fun setupDone(): Boolean = prefs.getBoolean("setupDone", false)
 
     fun markSetupDone() {
         prefs.edit().putBoolean("setupDone", true).apply()
     }
 
+    /**
+     * Recursively scans a picked tree. Direct file access is tried first; when the
+     * storage sandbox hides the files the SAF walker runs as a fallback, so folder
+     * dumps (including folders that only contain .ipa packages) import reliably.
+     */
     fun addFolder(treeUri: Uri): Int {
         runCatching {
             resolver.takePersistableUriPermission(
@@ -38,31 +57,39 @@ class LibraryStore(private val context: Context) {
             )
         }.onFailure {
             runCatching {
-                resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                resolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
             }
         }
 
+        scanFailures = 0
         val found = mutableListOf<Game>()
         val realRoot = resolveTreeUriToFile(treeUri)
         if (realRoot != null && realRoot.exists() && realRoot.canRead()) {
             walkFile(realRoot, 0, found)
-        } else {
-            val docRoot = DocumentFile.fromTreeUri(context, treeUri) ?: return 0
-            walkDocument(docRoot, 0, found)
+        }
+        if (found.isEmpty()) {
+            val docRoot = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
+            if (docRoot != null) walkDocument(docRoot, 0, found)
         }
 
         val knownKeys = games.flatMap { listOfNotNull(it.uri, it.realPath) }.toMutableSet()
         var added = 0
         for (game in found) {
             val dup = game.uri in knownKeys || (game.realPath != null && game.realPath in knownKeys)
-            if (!dup) {
-                games.add(game)
-                knownKeys.add(game.uri)
-                game.realPath?.let { knownKeys.add(it) }
-                added++
-            }
+            if (dup) continue
+            games.add(game)
+            knownKeys.add(game.uri)
+            game.realPath?.let { knownKeys.add(it) }
+            added++
         }
         if (added > 0) persist()
+        lastImportReport = buildString {
+            append("$added new · ${found.size} found")
+            if (scanFailures > 0) append(" · $scanFailures unreadable")
+        }
         return added
     }
 
@@ -73,14 +100,20 @@ class LibraryStore(private val context: Context) {
         val realFile = resolveDocumentUriToFile(uri)
         val name = realFile?.name ?: queryDisplayName(uri) ?: uri.lastPathSegment ?: return null
         val ext = name.substringAfterLast('.', "").lowercase()
+        if (realFile != null && realFile.isFile && ext in APK_EXTS) {
+            return importLocalFile(realFile, platformHint = "apk")
+        }
         val pathHint = (realFile?.absolutePath ?: uri.toString()).lowercase()
         val platformId = inferPlatformForExtension(ext, pathHint) ?: "pc"
         val id = UUID.randomUUID().toString()
         val size = realFile?.length() ?: querySize(uri)
         val meta = IconExtractor.extractFromGameFile(context, id, platformId, ext, uri, realFile)
-        val sidecarIcon = realFile?.parentFile?.let { findSidecarIconFile(it, name.substringBeforeLast('.')) }
-        val sidecarHero = realFile?.parentFile?.let { findSidecarHeroFile(it, name.substringBeforeLast('.')) }
-
+        val sidecarIcon = realFile?.parentFile?.let {
+            findSidecarIconFile(it, name.substringBeforeLast('.'))
+        }
+        val sidecarHero = realFile?.parentFile?.let {
+            findSidecarHeroFile(it, name.substringBeforeLast('.'))
+        }
         val game = Game(
             id = id,
             title = meta.title ?: cleanTitle(name.substringBeforeLast('.')),
@@ -93,6 +126,55 @@ class LibraryStore(private val context: Context) {
             titleId = meta.titleId,
             isDirectory = false
         )
+        return upsert(game)
+    }
+
+    /**
+     * Adds a file AnyOS already owns on disk (store downloads, imported APKs)
+     * straight into the library.
+     */
+    fun importLocalFile(
+        file: File,
+        platformHint: String? = null,
+        titleOverride: String? = null
+    ): Game? {
+        if (!file.isFile) return null
+        val ext = file.extension.lowercase()
+        val platformId = platformHint
+            ?: inferPlatformForExtension(ext, file.absolutePath.lowercase())
+            ?: "apk"
+        val id = UUID.randomUUID().toString()
+        val uri = AnyOSFileProvider.uriForFile(context, file)
+        val meta = if (ext in APK_EXTS) {
+            apkMeta(file, id)
+        } else {
+            runCatching {
+                IconExtractor.extractFromGameFile(context, id, platformId, ext, uri, file)
+            }.getOrDefault(IconExtractor.ExtractedMeta())
+        }
+        val parent = file.parentFile
+        val sidecarIcon = parent?.let { findSidecarIconFile(it, file.nameWithoutExtension) }
+        val sidecarHero = parent?.let { findSidecarHeroFile(it, file.nameWithoutExtension) }
+        val game = Game(
+            id = id,
+            title = titleOverride?.takeIf { it.isNotBlank() }
+                ?: meta.title
+                ?: cleanTitle(file.nameWithoutExtension),
+            platformId = platformId,
+            uri = uri.toString(),
+            realPath = file.absolutePath,
+            sizeBytes = file.length(),
+            iconUri = meta.iconUri ?: sidecarIcon?.let { Uri.fromFile(it).toString() },
+            heroUri = meta.heroUri ?: sidecarHero?.let { Uri.fromFile(it).toString() },
+            titleId = meta.titleId,
+            isDirectory = false
+        )
+        val saved = upsert(game) ?: return null
+        lastImportReport = "Added ${saved.title}"
+        return saved
+    }
+
+    private fun upsert(game: Game): Game? {
         val existingIdx = games.indexOfFirst {
             it.uri == game.uri || (game.realPath != null && it.realPath == game.realPath)
         }
@@ -158,10 +240,20 @@ class LibraryStore(private val context: Context) {
         for (i in games.indices) {
             val g = games[i]
             if (!g.iconUri.isNullOrBlank()) continue
+            val meta = runCatching {
+                val real = g.realPath?.let { File(it) }
+                val ext = (real?.name ?: g.uri).substringAfterLast('.', "").lowercase()
+                if (ext in APK_EXTS && real != null) {
+                    apkMeta(real, g.id)
+                } else {
+                    IconExtractor.extractFromGameFile(context, g.id, g.platformId, ext, Uri.parse(g.uri), real)
+                }
+            }.getOrDefault(IconExtractor.ExtractedMeta())
             val real = g.realPath?.let { File(it) }
-            val ext = (real?.name ?: g.uri).substringAfterLast('.', "").lowercase()
-            val meta = IconExtractor.extractFromGameFile(context, g.id, g.platformId, ext, Uri.parse(g.uri), real)
-            val sidecar = real?.let { if (it.isDirectory) findSidecarIconFile(it, it.name) else it.parentFile?.let { p -> findSidecarIconFile(p, it.nameWithoutExtension) } }
+            val sidecar = real?.let {
+                if (it.isDirectory) findSidecarIconFile(it, it.name)
+                else it.parentFile?.let { parent -> findSidecarIconFile(parent, it.nameWithoutExtension) }
+            }
             val newIcon = meta.iconUri ?: sidecar?.let { Uri.fromFile(it).toString() }
             if (newIcon != null) {
                 games[i] = g.copy(
@@ -176,60 +268,70 @@ class LibraryStore(private val context: Context) {
         return updatedCount
     }
 
-    // --------------------------------------------------------- Fast File walker
+    // ------------------------------------------------------------- APK metadata
+
+    private fun apkMeta(file: File, id: String): IconExtractor.ExtractedMeta {
+        val pm = context.packageManager
+        val info = runCatching { pm.getPackageArchiveInfo(file.absolutePath, 0) }.getOrNull()
+        val appInfo = info?.applicationInfo ?: return IconExtractor.ExtractedMeta()
+        appInfo.sourceDir = file.absolutePath
+        appInfo.publicSourceDir = file.absolutePath
+        val title = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrNull()
+        val iconUri = runCatching { pm.getApplicationIcon(appInfo) }.getOrNull()
+            ?.let { drawableToBitmap(it) }
+            ?.let { IconExtractor.saveCachedPng(context, id, it) }
+        return IconExtractor.ExtractedMeta(title = title, iconUri = iconUri)
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): Bitmap? {
+        val existing = (drawable as? BitmapDrawable)?.bitmap
+        if (existing != null) return existing
+        return runCatching {
+            val width = drawable.intrinsicWidth.coerceIn(1, 1024)
+            val height = drawable.intrinsicHeight.coerceIn(1, 1024)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, width, height)
+            drawable.draw(canvas)
+            bitmap
+        }.getOrNull()
+    }
+
+    // ------------------------------------------------------------- file walker
 
     private fun walkFile(dir: File, depth: Int, out: MutableList<Game>) {
-        if (depth > 6) return
-        val name = dir.name
+        if (depth > 8) return
 
-        // 1. iOS .app bundle directory
-        if (depth > 0 && name.endsWith(".app", ignoreCase = true)) {
-            out.add(buildIosAppFolderGame(dir))
+        if (dir.name.endsWith(".app", ignoreCase = true)) {
+            safeBuild(out) { buildIosAppFolderGame(dir) }
             return
         }
 
-        // 2. PS5 / PS4 dump directory (contains sce_sys/param.json or sce_sys/param.sfo)
         val sceSys = File(dir, "sce_sys")
         val paramJson = File(sceSys, "param.json")
         val paramSfo = File(sceSys, "param.sfo")
         if (paramJson.isFile) {
-            out.add(buildPlayStationFolderGame(dir, "ps5", paramJson, true))
+            safeBuild(out) { buildPlayStationFolderGame(dir, "ps5", paramJson, true) }
             return
         }
         if (paramSfo.isFile) {
-            out.add(buildPlayStationFolderGame(dir, "ps4", paramSfo, false))
+            safeBuild(out) { buildPlayStationFolderGame(dir, "ps4", paramSfo, false) }
             return
         }
 
-        // 3. Switch 2 / Switch loose ExeFS directory (contains exefs/main or exefs/main.npdm)
         val exefsDir = File(dir, "exefs")
-        if (exefsDir.isDirectory && (File(exefsDir, "main").isFile || File(exefsDir, "main.npdm").isFile)) {
-            out.add(buildSwitchExefsFolderGame(dir))
+        if (exefsDir.isDirectory &&
+            (File(exefsDir, "main").isFile || File(exefsDir, "main.npdm").isFile)
+        ) {
+            safeBuild(out) { buildSwitchExefsFolderGame(dir) }
             return
         }
 
-        // 4. Xbox 360 extracted game directory (contains default.xex)
-        val defaultXex = dir.listFiles()?.firstOrNull { it.isFile && it.name.equals("default.xex", ignoreCase = true) }
+        val defaultXex = dir.listFiles()?.firstOrNull {
+            it.isFile && it.name.equals("default.xex", ignoreCase = true)
+        }
         if (defaultXex != null) {
-            val id = UUID.randomUUID().toString()
-            val iconFile = findSidecarIconFile(dir, dir.name)
-            val heroFile = findSidecarHeroFile(dir, dir.name)
-            val meta = if (iconFile == null) {
-                IconExtractor.extractFromGameFile(context, id, "xbox", "xex", Uri.fromFile(defaultXex), defaultXex)
-            } else IconExtractor.ExtractedMeta()
-            out.add(
-                Game(
-                    id = id,
-                    title = cleanTitle(dir.name),
-                    platformId = "xbox",
-                    uri = AnyOSFileProvider.uriForFile(context, defaultXex).toString(),
-                    realPath = defaultXex.absolutePath,
-                    sizeBytes = quickDirSize(dir),
-                    iconUri = iconFile?.let { Uri.fromFile(it).toString() } ?: meta.iconUri,
-                    heroUri = heroFile?.let { Uri.fromFile(it).toString() },
-                    isDirectory = false
-                )
-            )
+            safeBuild(out) { buildXboxFolderGame(dir, defaultXex) }
             return
         }
 
@@ -239,51 +341,60 @@ class LibraryStore(private val context: Context) {
             if (child.isDirectory) {
                 if (child.name.lowercase() in IGNORED_DIR_NAMES) continue
                 walkFile(child, depth + 1, out)
-            } else {
-                val ext = child.extension.lowercase()
-                if (ext == "exe" && isIgnoredPcHelperExe(child.name)) continue
-                val platformId = inferPlatformForExtension(ext, child.absolutePath.lowercase()) ?: continue
-                val id = UUID.randomUUID().toString()
-                val stem = child.nameWithoutExtension
-                val sidecarIcon = findSidecarIconFile(dir, stem)
-                val sidecarHero = findSidecarHeroFile(dir, stem)
-                val fileUri = AnyOSFileProvider.uriForFile(context, child)
-                val meta = if (sidecarIcon == null || ext in setOf("ipa", "pkg")) {
-                    IconExtractor.extractFromGameFile(context, id, platformId, ext, fileUri, child)
-                } else IconExtractor.ExtractedMeta()
-
-                out.add(
-                    Game(
-                        id = id,
-                        title = meta.title ?: cleanTitle(stem),
-                        platformId = platformId,
-                        uri = fileUri.toString(),
-                        realPath = child.absolutePath,
-                        sizeBytes = child.length(),
-                        iconUri = sidecarIcon?.let { Uri.fromFile(it).toString() } ?: meta.iconUri,
-                        heroUri = sidecarHero?.let { Uri.fromFile(it).toString() } ?: meta.heroUri,
-                        titleId = meta.titleId,
-                        isDirectory = false
-                    )
-                )
+                continue
             }
+            val ext = child.extension.lowercase()
+            if (ext !in SUPPORTED_EXTENSIONS) continue
+            if (ext == "exe" && isIgnoredPcHelperExe(child.name)) continue
+            val platformId = inferPlatformForExtension(ext, child.absolutePath.lowercase()) ?: continue
+            safeBuild(out) { buildFileGame(child, dir, ext, platformId) }
         }
+    }
+
+    private fun buildFileGame(file: File, parent: File, ext: String, platformId: String): Game {
+        val id = UUID.randomUUID().toString()
+        val stem = file.nameWithoutExtension
+        val fileUri = AnyOSFileProvider.uriForFile(context, file)
+        val sidecarIcon = findSidecarIconFile(parent, stem)
+        val sidecarHero = findSidecarHeroFile(parent, stem)
+        val meta = when {
+            ext in APK_EXTS -> apkMeta(file, id)
+            sidecarIcon == null || ext in setOf("ipa", "pkg") ->
+                IconExtractor.extractFromGameFile(context, id, platformId, ext, fileUri, file)
+            else -> IconExtractor.ExtractedMeta()
+        }
+        return Game(
+            id = id,
+            title = meta.title ?: cleanTitle(stem),
+            platformId = platformId,
+            uri = fileUri.toString(),
+            realPath = file.absolutePath,
+            sizeBytes = file.length(),
+            iconUri = sidecarIcon?.let { Uri.fromFile(it).toString() } ?: meta.iconUri,
+            heroUri = sidecarHero?.let { Uri.fromFile(it).toString() } ?: meta.heroUri,
+            titleId = meta.titleId,
+            isDirectory = false
+        )
     }
 
     private fun buildIosAppFolderGame(appDir: File): Game {
         val id = UUID.randomUUID().toString()
         val plist = File(appDir, "Info.plist")
         val title = if (plist.isFile) {
-            IconExtractor.parsePlistDisplayName(runCatching { plist.readBytes() }.getOrDefault(ByteArray(0)))
+            IconExtractor.parsePlistDisplayName(
+                runCatching { plist.readBytes() }.getOrDefault(ByteArray(0))
+            )
         } else null
 
-        // Pick largest PNG icon in .app root (decoding Apple CgBI PNGs into cache)
-        var bestBmp: android.graphics.Bitmap? = null
+        var bestBmp: Bitmap? = null
         var bestArea = 0
-        appDir.listFiles()?.forEach { f ->
-            if (f.isFile && f.extension.equals("png", ignoreCase = true) &&
-                f.name.lowercase().let { it.contains("icon") || it.startsWith("appicon") }) {
-                val bmp = runCatching { IconExtractor.decodeBitmapSmart(f.readBytes(), 512) }.getOrNull()
+        appDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.extension.equals("png", ignoreCase = true) &&
+                file.name.lowercase().let { it.contains("icon") || it.startsWith("appicon") }
+            ) {
+                val bmp = runCatching {
+                    IconExtractor.decodeBitmapSmart(file.readBytes(), 512)
+                }.getOrNull()
                 if (bmp != null && bmp.width * bmp.height > bestArea) {
                     bestArea = bmp.width * bmp.height
                     bestBmp = bmp
@@ -304,7 +415,12 @@ class LibraryStore(private val context: Context) {
         )
     }
 
-    private fun buildPlayStationFolderGame(dir: File, platformId: String, paramFile: File, isJson: Boolean): Game {
+    private fun buildPlayStationFolderGame(
+        dir: File,
+        platformId: String,
+        paramFile: File,
+        isJson: Boolean
+    ): Game {
         val id = UUID.randomUUID().toString()
         val bytes = runCatching { paramFile.readBytes() }.getOrDefault(ByteArray(0))
         val (parsedTitle, parsedId) = if (isJson) {
@@ -343,7 +459,9 @@ class LibraryStore(private val context: Context) {
             ?.listFiles()
             ?.firstOrNull { it.isFile && it.name.startsWith("icon_", ignoreCase = true) }
         val iconUri = if (controlIcon != null) {
-            val bmp = runCatching { IconExtractor.decodeBitmapSmart(controlIcon.readBytes(), 512) }.getOrNull()
+            val bmp = runCatching {
+                IconExtractor.decodeBitmapSmart(controlIcon.readBytes(), 512)
+            }.getOrNull()
             bmp?.let { IconExtractor.saveCachedPng(context, id, it) }
         } else {
             findSidecarIconFile(dir, dir.name)?.let { Uri.fromFile(it).toString() }
@@ -362,34 +480,59 @@ class LibraryStore(private val context: Context) {
         )
     }
 
-    // --------------------------------------------------------- SAF fallback walker
+    private fun buildXboxFolderGame(dir: File, defaultXex: File): Game {
+        val id = UUID.randomUUID().toString()
+        val iconFile = findSidecarIconFile(dir, dir.name)
+        val heroFile = findSidecarHeroFile(dir, dir.name)
+        val meta = if (iconFile == null) {
+            IconExtractor.extractFromGameFile(
+                context, id, "xbox", "xex", Uri.fromFile(defaultXex), defaultXex
+            )
+        } else {
+            IconExtractor.ExtractedMeta()
+        }
+        return Game(
+            id = id,
+            title = cleanTitle(dir.name),
+            platformId = "xbox",
+            uri = AnyOSFileProvider.uriForFile(context, defaultXex).toString(),
+            realPath = defaultXex.absolutePath,
+            sizeBytes = quickDirSize(dir),
+            iconUri = iconFile?.let { Uri.fromFile(it).toString() } ?: meta.iconUri,
+            heroUri = heroFile?.let { Uri.fromFile(it).toString() },
+            isDirectory = false
+        )
+    }
+
+    // ------------------------------------------------------------- SAF walker
 
     private fun walkDocument(dir: DocumentFile, depth: Int, out: MutableList<Game>) {
-        if (depth > 5) return
+        if (depth > 8) return
         val children = runCatching { dir.listFiles() }.getOrNull() ?: return
         val byLower = children.associateBy { it.name?.lowercase().orEmpty() }
 
-        // Check PS5 / PS4 sce_sys inside SAF folder
         val sceSys = byLower["sce_sys"]?.takeIf { it.isDirectory }
         if (sceSys != null) {
-            val sysMap = runCatching { sceSys.listFiles() }.getOrNull()?.associateBy { it.name?.lowercase().orEmpty() }.orEmpty()
+            val sysMap = runCatching { sceSys.listFiles() }.getOrNull()
+                ?.associateBy { it.name?.lowercase().orEmpty() }
+                .orEmpty()
             val pJson = sysMap["param.json"]
             val pSfo = sysMap["param.sfo"]
             if (pJson != null || pSfo != null) {
-                val id = UUID.randomUUID().toString()
-                val isPs5 = pJson != null
-                val targetParam = (pJson ?: pSfo)!!
-                val paramBytes = runCatching {
-                    resolver.openInputStream(targetParam.uri)?.use { it.readBytes() }
-                }.getOrNull() ?: ByteArray(0)
-                val (title, titleId) = if (isPs5) {
-                    IconExtractor.parseParamJsonBytes(paramBytes)
-                } else {
-                    IconExtractor.parseParamSfoBytes(paramBytes)
-                }
-                val iconDoc = sysMap["icon0.png"] ?: sysMap["icon0.jpg"]
-                val heroDoc = sysMap["pic1.png"] ?: sysMap["pic0.png"]
-                out.add(
+                val game = runCatching {
+                    val id = UUID.randomUUID().toString()
+                    val isPs5 = pJson != null
+                    val targetParam = (pJson ?: pSfo)!!
+                    val paramBytes = runCatching {
+                        resolver.openInputStream(targetParam.uri)?.use { it.readBytes() }
+                    }.getOrNull() ?: ByteArray(0)
+                    val (title, titleId) = if (isPs5) {
+                        IconExtractor.parseParamJsonBytes(paramBytes)
+                    } else {
+                        IconExtractor.parseParamSfoBytes(paramBytes)
+                    }
+                    val iconDoc = sysMap["icon0.png"] ?: sysMap["icon0.jpg"]
+                    val heroDoc = sysMap["pic1.png"] ?: sysMap["pic0.png"]
                     Game(
                         id = id,
                         title = title ?: cleanTitle(dir.name ?: "PlayStation Game"),
@@ -402,12 +545,12 @@ class LibraryStore(private val context: Context) {
                         titleId = titleId,
                         isDirectory = true
                     )
-                )
+                }.getOrNull()
+                if (game != null) out.add(game) else scanFailures++
                 return
             }
         }
 
-        // Check Switch 2 exefs folder
         val exefs = byLower["exefs"]?.takeIf { it.isDirectory }
         if (exefs != null) {
             out.add(
@@ -430,11 +573,13 @@ class LibraryStore(private val context: Context) {
             if (name.startsWith(".")) continue
             if (child.isDirectory) {
                 if (name.endsWith(".app", ignoreCase = true)) {
-                    val subMap = runCatching { child.listFiles() }.getOrNull()?.associateBy { it.name?.lowercase().orEmpty() }.orEmpty()
+                    val subMap = runCatching { child.listFiles() }.getOrNull()
+                        ?.associateBy { it.name?.lowercase().orEmpty() }
+                        .orEmpty()
                     out.add(
                         Game(
                             id = UUID.randomUUID().toString(),
-                            title = cleanTitle(name.substring(0, name.length - 4)),
+                            title = cleanTitle(name.dropLast(4)),
                             platformId = "ios",
                             uri = child.uri.toString(),
                             realPath = resolveDocumentUriToFile(child.uri)?.absolutePath,
@@ -446,32 +591,37 @@ class LibraryStore(private val context: Context) {
                 } else if (name.lowercase() !in IGNORED_DIR_NAMES) {
                     walkDocument(child, depth + 1, out)
                 }
-            } else {
-                val ext = name.substringAfterLast('.', "").lowercase()
-                if (ext == "exe" && isIgnoredPcHelperExe(name)) continue
-                val platformId = inferPlatformForExtension(ext, child.uri.toString().lowercase()) ?: continue
-                val id = UUID.randomUUID().toString()
-                val stem = name.substringBeforeLast('.')
-                val realFile = resolveDocumentUriToFile(child.uri)
-                val sidecar = findDocIcon(byLower, stem)
+                continue
+            }
+
+            val ext = name.substringAfterLast('.', "").lowercase()
+            if (ext !in SUPPORTED_EXTENSIONS) continue
+            if (ext == "exe" && isIgnoredPcHelperExe(name)) continue
+            val platformId = inferPlatformForExtension(ext, child.uri.toString().lowercase()) ?: continue
+            val id = UUID.randomUUID().toString()
+            val stem = name.substringBeforeLast('.')
+            val realFile = resolveDocumentUriToFile(child.uri)
+            val sidecar = findDocIcon(byLower, stem)
+            val game = runCatching {
                 val meta = if (sidecar == null || ext in setOf("ipa", "pkg")) {
                     IconExtractor.extractFromGameFile(context, id, platformId, ext, child.uri, realFile)
-                } else IconExtractor.ExtractedMeta()
-                out.add(
-                    Game(
-                        id = id,
-                        title = meta.title ?: cleanTitle(stem),
-                        platformId = platformId,
-                        uri = child.uri.toString(),
-                        realPath = realFile?.absolutePath,
-                        sizeBytes = child.length(),
-                        iconUri = sidecar ?: meta.iconUri,
-                        heroUri = meta.heroUri,
-                        titleId = meta.titleId,
-                        isDirectory = false
-                    )
+                } else {
+                    IconExtractor.ExtractedMeta()
+                }
+                Game(
+                    id = id,
+                    title = meta.title ?: cleanTitle(stem),
+                    platformId = platformId,
+                    uri = child.uri.toString(),
+                    realPath = realFile?.absolutePath,
+                    sizeBytes = child.length(),
+                    iconUri = sidecar ?: meta.iconUri,
+                    heroUri = meta.heroUri,
+                    titleId = meta.titleId,
+                    isDirectory = false
                 )
-            }
+            }.getOrNull()
+            if (game != null) out.add(game) else scanFailures++
         }
     }
 
@@ -486,7 +636,13 @@ class LibraryStore(private val context: Context) {
         return null
     }
 
-    // --------------------------------------------------------- Sidecar & URI helpers
+    // ------------------------------------------------------------- helpers
+
+    private inline fun safeBuild(out: MutableList<Game>, build: () -> Game) {
+        runCatching { build() }
+            .onSuccess { out.add(it) }
+            .onFailure { scanFailures++ }
+    }
 
     private fun findSidecarIconFile(dir: File, stem: String): File? {
         val files = dir.listFiles() ?: return null
@@ -503,8 +659,12 @@ class LibraryStore(private val context: Context) {
         for (subName in listOf("sce_sys", "covers", "icons", "images", "media")) {
             val sub = File(dir, subName)
             if (sub.isDirectory) {
-                val subMap = sub.listFiles()?.filter { it.isFile }?.associateBy { it.name.lowercase() }.orEmpty()
-                for (ext in IMAGE_EXTS) subMap["$stemLow.$ext"]?.let { return it }
+                val subMap = sub.listFiles()?.filter { it.isFile }
+                    ?.associateBy { it.name.lowercase() }
+                    .orEmpty()
+                for (ext in IMAGE_EXTS) {
+                    subMap["$stemLow.$ext"]?.let { return it }
+                }
                 for (name in ICON_NAMES) subMap[name]?.let { return it }
             }
         }
@@ -533,11 +693,14 @@ class LibraryStore(private val context: Context) {
 
     private fun inferPlatformForExtension(ext: String, pathHintLower: String): String? {
         if (ext.isEmpty()) return null
+        if (ext in APK_EXTS) return "apk"
         if (ext == "zar") {
             return if ("ps5" in pathHintLower || "ppsa" in pathHintLower) "ps5" else "xbox"
         }
         if (ext in setOf("pkg", "elf", "self")) {
-            return if ("ps4" in pathHintLower || "cusa" in pathHintLower || "bachata" in pathHintLower) "ps4" else "ps5"
+            return if ("ps4" in pathHintLower || "cusa" in pathHintLower || "bachata" in pathHintLower) {
+                "ps4"
+            } else "ps5"
         }
         return PLATFORM_BY_EXTENSION[ext]
     }
@@ -609,9 +772,9 @@ class LibraryStore(private val context: Context) {
             .trim()
         val words = stripped.split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (words.isEmpty()) return raw.ifBlank { "Untitled Game" }
-        return words.joinToString(" ") { w ->
-            if (w.uppercase() in ROMAN_OR_ACRONYMS) w.uppercase()
-            else w.replaceFirstChar { ch -> ch.uppercaseChar() }
+        return words.joinToString(" ") { word ->
+            if (word.uppercase() in ROMAN_OR_ACRONYMS) word.uppercase()
+            else word.replaceFirstChar { ch -> ch.uppercaseChar() }
         }
     }
 
@@ -630,6 +793,8 @@ class LibraryStore(private val context: Context) {
     }
 
     companion object {
+        private val APK_EXTS = setOf("apk", "xapk", "apks")
+
         private val IMAGE_EXTS = listOf("png", "jpg", "jpeg", "webp")
 
         private val ICON_NAMES = listOf(
@@ -681,7 +846,12 @@ class LibraryStore(private val context: Context) {
             "self" to "ps4",
             "exe" to "pc",
             "msi" to "pc",
-            "bat" to "pc"
+            "bat" to "pc",
+            "apk" to "apk",
+            "xapk" to "apk",
+            "apks" to "apk"
         )
+
+        private val SUPPORTED_EXTENSIONS = PLATFORM_BY_EXTENSION.keys + setOf("xapk", "apks")
     }
 }
