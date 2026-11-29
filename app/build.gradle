@@ -35,12 +35,10 @@ android {
         }
     }
 
-    // Core APKs are already self-compressed (their native libraries are stored
-    // deflated inside them), so re-deflating the asset saves nothing and only
-    // slows the build. Keep them stored and streamed by AssetManager.
-    androidResources {
-        noCompress += ['apk', 'zip']
-    }
+    // Core APKs are NOT excluded from compression: their native libraries are
+    // stored uncompressed inside each core, so deflating the asset here saves
+    // ~117 MB of installed size. BackendManager copies them with
+    // assets.open() streams, so compressed assets install fine.
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
