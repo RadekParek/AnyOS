@@ -61,10 +61,6 @@ ZIPALIGN="$(find_build_tool zipalign || true)"
 APKSIGNER="$(find_build_tool apksigner || true)"
 echo "zipalign: ${ZIPALIGN:-none}"
 echo "apksigner: ${APKSIGNER:-none}"
-NOMATCHED=()
-if [ -n "$ZIPALIGN" ] && [ -n "$APKSIGNER" ]; then
-  NOMATCHED=(-nw)
-fi
 mkdir -p "$WORK_ROOT/slim"
 
 ALIGN_ARGS=()
@@ -116,22 +112,20 @@ for apk in "$OUT_DIR"/*.apk; do
   removals=()
   notes=()
 
-  for abi in "${abis[@]}"; do
-    case " $KEEP_ABIS " in
-      *" $abi "*) ;;
-      *) removals+=("lib/$abi/*"); notes+=("abi:$abi") ;;
-    esac
-  done
-  # Never strip every ABI: if nothing in KEEP_ABIS is present, leave the core.
   kept_abi=0
   for abi in "${abis[@]}"; do
     case " $KEEP_ABIS " in
       *" $abi "*) kept_abi=1 ;;
     esac
   done
-  if [ "$kept_abi" -eq 0 ]; then
-    removals=()
-    notes=()
+  # Only prune ABI slices when a kept ABI survives; never strip a core bare.
+  if [ "$kept_abi" -eq 1 ]; then
+    for abi in "${abis[@]}"; do
+      case " $KEEP_ABIS " in
+        *" $abi "*) ;;
+        *) removals+=("lib/$abi/*"); notes+=("abi:$abi") ;;
+      esac
+    done
   fi
 
   # Developer-only Vulkan validation layer: never loaded during gameplay.
@@ -152,7 +146,7 @@ for apk in "$OUT_DIR"/*.apk; do
   cp -f "$apk" "$work/pruned.apk"
 
   for pattern in "${removals[@]}"; do
-    zip -q -d "$work/pruned.apk" "$pattern" "${NOMATCHED[@]}" >/dev/null 2>&1 || true
+    zip -q -d "$work/pruned.apk" "$pattern" >/dev/null 2>&1 || true
   done
   # Any signature left behind by the original package is now invalid.
   zip -q -d "$work/pruned.apk" \
