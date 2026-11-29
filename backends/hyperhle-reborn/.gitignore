@@ -1,0 +1,52 @@
+/target
+/vendor/boost
+/HyperHLE_sandbox
+/DCIM
+/HyperHLE_apps/*.ipa
+/HyperHLE_apps/*.app
+HyperHLE_log.txt
+
+# Xcode (integration testing app)
+
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+
+# Android
+
+*.iml
+.gradle
+/local.properties
+.idea/
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+android/app/src/main/jniLibs
+android/app/build
+android/build
+
+# macOS
+
+.DS_Store
+
+# Default developer dump file
+
+DUMP.txt
+
+# Local debug junk
+*.log
+# AnyOS: the apps drop-zone is ignored, but the in-tree README.txt is compiled
+# into the binary via include_str! (src/paths.rs) so it must stay tracked.
+HyperHLE_apps/*
+!HyperHLE_apps/README.txt
+target/
+*.ipa
+touchHLE_pvrtc_cache/
+
+# iOS build (platform/ios)
+/dist
+xcuserdata/
+*.xcuserstate

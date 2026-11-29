@@ -1,75 +1,71 @@
 # AnyOS
 
-**All platforms in one launcher.** AnyOS is an Android front-end: a PS5-style home rail, a library
-built from folders you already own, and one tap to hand a game to the right backend.
+**AnyOS** is an all-in-one Android console OS frontend modeled after the **PlayStation 5 Main Menu**. It ships **all 6 console & OS emulator backends built inside the repository (`backends/`) and bundled offline inside `AnyOS.apk`**, extracts real game icons automatically, and boots games directly into their matching backend when you press **Play Game**.
 
-[![Build AnyOS APK](https://github.com/RadekParek/AnyOS/actions/workflows/android.yml/badge.svg)](https://github.com/RadekParek/AnyOS/actions/workflows/android.yml)
+---
 
-## Download
+## Integrated Emulator Backends (`backends/`)
 
-The APK is built by GitHub Actions. Open **Actions -> Build AnyOS APK -> latest run -> Artifacts**
-and download `AnyOS-apk`, or grab it from **Releases** once a `v*` tag is pushed.
+| Platform | Integrated Backend | Repository Path | Runtime Package & Direct-Boot Route |
+| :--- | :--- | :--- | :--- |
+| **PlayStation 5** | **KytyPS5 Plus** | `backends/kytyps5-plus` | `com.kytyps5.plus` — `com.kytyps5.plus.LAUNCH_GAME` straight into `GameActivity` |
+| **PlayStation 4** | **Bachata S4+** | `backends/bachata-s4-plus` | `com.bachatas4.android` — `com.anyos.bridge.PS4_DIRECT_BOOT` trampoline injected into `ps4.apk` starts the internal `EmulationService` session straight from `game_path` |
+| **PC (Windows)** | **GameHub Lite+** | `backends/gamehub-lite-plus` | `gamehub.lite.Plus` — `gamehub.lite.Plus.LAUNCH_GAME` (`GameDetailActivity`) & `.exe` URI launch |
+| **iOS** | **HyperHLE Reborn** | `backends/hyperhle-reborn` | `org.hyperhle.reborn` — `org.hyperhle.reborn.LAUNCH_GAME` staging `.ipa`/`.app` directly into `SDL_main(argc, argv)` |
+| **Xbox 360** | **X360 Mobile** | `backends/x360-mobile` | `emu.x360mobile.com` — `ACTION_VIEW` with granted `content://` URI & path |
+| **Nintendo Switch / Switch 2** | **Eden SX2A** | `backends/eden-nx2-android` | `dev.eden.nx2` — `EmulationActivity` (`application/octet-stream` `content://` URI or `exefs_path`) |
 
-Requirements: Android 8.0+ (API 24), arm64 device, ~10 MB install.
+---
 
-## What it does
+## Highlights
 
-- **PS5-style home** - horizontal platform rail, large game tiles, hero panel with icon, platform,
-size and the exact file path, and a PLAY button.
-- **Library** - import one or more folders with the system folder picker. AnyOS walks them, infers the
-platform from the file extension, reads `icon0.png` / `icon.png` / `cover.jpg` next to a game when
-present, and keeps the result in local storage. Tap the platform badge on any tile to correct it.
-- **Store** - the hot-pick list, each row opening the publisher's own store page. No game files are
-hosted, mirrored or downloaded by AnyOS.
-- **Platforms** - one card per backend with install state, requirements and a link to its source and
-releases.
-- **Setup** - first-run wizard that asks for file access, a game folder and reports which backends
-are installed.
+- **Authentic PS5 Main Menu UI (Adaptive Landscape & Portrait)**
+  - Top-left **`Games` | `Media` | `Cores`** category bar with live search (`⌕`), quick import (`+`), setup (`⚙`), and digital clock.
+  - Signature **PS5 Top Game Icon Rail** with rounded-square game tiles, double-ring white/glow focus frame, inline active game label, and end-of-rail **`Game Library`** 3×3 grid tile.
+  - Full-bleed **PS5 Atmospheric Hero Stage** with dynamic cover/fanart backdrop, cinema vignettes, platform readiness pill, **`Play Game`** white pill button, **`•••`** Options menu, and frosted-glass Integrated Backend card.
+  - Full **Gamepad / D-Pad navigation** (`D-Pad Left/Right` on rail, `L1/R1` platform filter, `A/Cross` Play Game, `Y/Triangle` Game Options).
+- **Automatic Multi-Format Game Icon & Metadata Extraction**
+  - **PS5 / PS4**: Reads `sce_sys/icon0.png`, `pic1.png` / `pic0.png`, `param.json` (PS5), and binary `param.sfo` (PS4), plus embedded PNG icons inside `.pkg` archives.
+  - **iOS (`.ipa` / `.app`)**: Parses XML & binary `Info.plist` (`CFBundleDisplayName`, icon entries), extracts the sharpest icon inside `Payload/*.app/`, and converts Apple **CgBI** (`CgBI` chunk, BGR premultiplied + raw deflate) PNGs into standard Android RGBA PNGs.
+  - **PC (`.exe`)**: Parses PE32 / PE32+ `.rsrc` resource directories (`RT_GROUP_ICON` + `RT_ICON`) to extract embedded high-DPI PNG or DIB icons directly from Windows executables.
+  - **Nintendo Switch**: Extracts JPEG icons & titles from `.nro` `ASET` trailers, sidecar `icon.jpg`/`cover.png`, and Switch 2 `exefs/` folders.
+  - **Xbox 360**: Scans STFS / GOD / XEX headers for embedded PNG thumbnails and sidecar cover art.
+  - **Custom Artwork & Crisp Fallback Covers**: Pick custom icons or 1080p hero backgrounds from **`•••`**, with stylized console cover badges generated automatically if a raw dump has no embedded art.
+- **Library Game Logos, Game Details & Per-Game Config**
+  - Library cards and home-rail tiles render a **crisp, uncropped `FIT_CENTER` logo** on an ambient platform-tinted glow bleed, so square icons and transparent PNG logos stay sharp instead of being cropped.
+  - Clicking any game opens a **Game Details** screen: platform, backend core, format, size, path, activation status, plus **Per-Game Config** controls that override the platform defaults for that one title, and a **Play** button that boots straight into the game with those settings applied.
+- **Settings Screen with Per-Platform Panels**
+  - A prominent **`⚙ Settings`** entry (top bar + hero stage) opens per-platform configuration for **PS5, PS4, PC, iOS, Switch and Xbox 360**.
+  - Values are forwarded to the real backends: KytyPS5 Plus `LauncherSettings`/`GameSettings` extras, Bachata S4+ `emulator_settings`, GameHub Lite+ FrameGen/DXVK extras, HyperHLE Reborn **real touchHLE CLI flags** (`--landscape-left`, `--scale-hack=2`, `--deadzone=0.1`, `--fps-limit=60`, `--gles2-compat`, …), Eden SX2A renderer/dock settings, and X360 Mobile extras.
+- **Offline All-in-One APK Packaging**
+  - All 6 backend APKs are stored uncompressed inside `assets/backends/*.apk` alongside SHA-256 verified `manifest.json`.
+  - On first launch of a platform, AnyOS streams the embedded backend APK directly into Android's `PackageInstaller.Session` completely offline and **automatically boots your selected game the moment activation completes**.
 
-## Backends
+---
 
-AnyOS is a launcher, not an emulator. Each platform runs inside its own app, which you install
-separately; AnyOS detects it and sends the game to it, skipping the backend's library screen when
-that backend accepts a view intent.
+## Building `AnyOS.apk`
 
-| Platform | Backend | Link |
-| --- | --- | --- |
-| PlayStation 5 | KytyPS5 Plus (`com.kytyps5.plus`) | https://github.com/erickmendes22/KytyPS5Plus-Android |
-| PlayStation 4 | Bachata S4+ | https://github.com/erickmendes22/Bachata-S4-Plus |
-| PlayStation 3 | no usable Android core | https://github.com/Joshingtonn123/gamehub-lite-Plus |
-| Xbox 360 | X360 Mobile | https://github.com/Ashnar2602/X360-Mobile---OFFICIAL |
-| Nintendo Switch | Eden SX2A (`dev.eden.nx2`) | https://github.com/JaviiDeveloper/eden-nx2-android |
-| iPhone OS | HyperHLE Reborn | https://github.com/KlugKlugTG/HyperHLE-Reborn |
-| PC | Winlator (`com.winlator`) | https://github.com/brunodev85/winlator |
+### 1. Stage all 6 integrated backend APKs + `manifest.json`
 
-Package ids are guesses for the backends that do not document one. They are plain strings in
-`app/src/main/java/com/anyos/launcher/Catalog.kt` - correct one there and the card starts detecting.
-
-Backends are **not** bundled. They are separate projects under their own licences (GPL-2.0,
-GPL-3.0, MPL-2.0) with their own native builds, keys and drivers, and two of the links above ship
-binaries without matching public source. AnyOS never redistributes them.
-
-## Build locally
-
-JDK 17 and Android SDK 34 are enough; there is no Gradle wrapper in the repo on purpose.
-
-```sh
-gradle :app:assembleDebug
-# APK: app/build/outputs/apk/debug/app-debug.apk
+```bash
+./scripts/prepare-backends.sh all
 ```
 
-Release builds are signed with the debug key so a sideloadable APK always exists without secrets.
-Use your own keystore for distribution.
+*(Set `ANYOS_BUILD_HYPERHLE_RUST=1` when NDK `25.2.9519653`, Boost `1.81.0`, Rust `aarch64-linux-android`, and `cargo-ndk@3.5.4` are installed to compile `libtouchHLE.so` from `backends/hyperhle-reborn/src`.)*
 
-## Privacy
+### 2. Assemble the all-in-one `AnyOS.apk`
 
-No accounts, no analytics, no telemetry, no network calls except the store links you tap. The library
-is JSON in `SharedPreferences` plus the document URIs Android granted to AnyOS.
+```bash
+gradle :app:assembleDebug --no-daemon
+cp app/build/outputs/apk/debug/app-debug.apk out/AnyOS.apk
+```
+
+### Continuous Integration
+
+`.github/workflows/android.yml` runs **one single job — `Build AnyOS APK`** — which builds/stages all 6 backends into `app/src/main/assets/backends/` (KytyPS5 Plus with Gradle 9 + JDK 21, GameHub Lite+, the PS4 APK with the AnyOS direct-boot trampoline injected via apktool, HyperHLE Reborn with the Rust/CMake native core, plus SHA-256 verified Xbox 360 and Eden SX2A releases), assembles the unified `out/AnyOS.apk`, verifies its signature and that all six `assets/backends/<core>.apk` entries and `manifest.json` are present, and uploads **only** the `AnyOS-apk` artifact — the workflow produces no other build outputs.
+
+---
 
 ## Legal
 
-AnyOS ships no games, ROMs, firmware or console keys, and does not link to any. Use dumps of media
-you own. Platform names are trademarks of their owners; this project is not affiliated with Sony,
-Microsoft, Nintendo or Apple.
-
-MIT licensed - see [LICENSE](LICENSE).
+AnyOS does **not** ship, host, or link to copyrighted BIOS/firmware files, cryptographic keys, or game ROMs/IPAs/ISOs. The **Media** tab links solely to official publisher stores.

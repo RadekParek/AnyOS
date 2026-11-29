@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "revision": 5,
+  "catalogUrl": "https://raw.githubusercontent.com/Ashnar2602/X360-Mobile---OFFICIAL/main/recommended-settings/catalogs/catalog-r000005.json",
+  "catalogSha256": "3799ad7c116a54af487d6ed406cdc3ab7d40aae9a71087c906ee28a66ee6ed24",
+  "catalogSize": 6896,
+  "keyId": "x360-settings-p256-2026-01",
+  "signature": "MEUCIQDmWqMYcLAS3XQvtr2cKGfJqDuDtdaJHIako0YzFPujNwIgXDgbT9FBzz0FOaa+vKlrkJLN2+sKaVLTVUJbhH06NB0="
+}

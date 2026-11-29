@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 2,
+  "id": "nonrt",
+  "name": "no-rt",
+  "description": "",
+  "launch": {
+    "gamePatch": "astro_nonrt.json",
+    "playgoHack": true
+  }
+}

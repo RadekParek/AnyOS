@@ -11,8 +11,8 @@ android {
         applicationId 'com.anyos.launcher'
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 2
+        versionName '0.2.0'
     }
 
     buildTypes {
@@ -27,6 +27,12 @@ android {
         }
     }
 
+    // Store embedded backend APKs uncompressed so AssetManager streams them
+    // directly into PackageInstaller with O(1) memory and fast build packaging.
+    aaptOptions {
+        noCompress 'apk', 'zip'
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -34,6 +40,18 @@ android {
 
     kotlinOptions {
         jvmTarget = '17'
+    }
+}
+
+tasks.register('prepareBackends', Exec) {
+    description = 'Builds/packages all 6 emulator backends into app/src/main/assets/backends/'
+    workingDir rootProject.projectDir
+    commandLine 'bash', 'scripts/prepare-backends.sh', 'all'
+}
+
+if (project.findProperty('anyosAutoPrepareBackends') == 'true') {
+    tasks.matching { it.name == 'preBuild' }.configureEach {
+        dependsOn('prepareBackends')
     }
 }
 
