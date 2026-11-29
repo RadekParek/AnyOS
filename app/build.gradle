@@ -11,18 +11,26 @@ android {
         applicationId 'com.anyos.launcher'
         minSdk 24
         targetSdk 34
-        versionCode 2
-        versionName '0.2.0'
+        versionCode 3
+        versionName '0.3.0'
+        // Ship only the resources we actually use -> much smaller APK.
+        resourceConfigurations += ['en']
     }
 
     buildTypes {
         debug {
             applicationIdSuffix ''
+            // Sideload build: R8 + resource shrinking keep the APK small while
+            // staying signed with the standard debug key (no secrets needed).
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
         }
         release {
-            minifyEnabled false
-            // Side-loadable builds: signed with the standard debug key so the
-            // workflow can always produce an installable APK without secrets.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig signingConfigs.debug
         }
     }
@@ -40,6 +48,10 @@ android {
 
     kotlinOptions {
         jvmTarget = '17'
+    }
+
+    packagingOptions {
+        resources.excludes += ['META-INF/*.version', 'META-INF/*.kotlin_module', 'DebugProbesKt.bin']
     }
 }
 
