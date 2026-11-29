@@ -3,12 +3,15 @@ set -euo pipefail
 
 # AnyOS backend slimming
 #
-# Two jobs:
-#  1. Report what every bundled core actually contains (largest entries), so
-#     the payload can be trimmed where it really is.
-#  2. Drop native ABI slices no Android phone runs (x86 / x86_64 / riscv64 /
-#     mips), keeping armeabi-v7a (32-bit) and arm64-v8a (64-bit), then re-align
-#     and re-sign the core so it still installs.
+# The six bundled emulator APKs are essentially the entire size of AnyOS.
+# Two things are removed here, both re-packed and re-signed so the core still
+# installs normally:
+#
+#  * native ABI slices no Android phone runs (x86 / x86_64 / riscv64 / mips);
+#    armeabi-v7a (32-bit) and arm64-v8a (64-bit) are kept.
+#  * libVkLayer_khronos_validation.so - the Khronos *validation* layer, a
+#    developer debug tool. Normal gameplay never loads it; it costs ~27 MB in
+#    the Xbox core and ~24 MB in the Switch core.
 #
 # Every step is guarded: if a core cannot be re-packed and re-signed safely,
 # its original APK is kept untouched and the build carries on.
@@ -58,7 +61,10 @@ ZIPALIGN="$(find_build_tool zipalign || true)"
 APKSIGNER="$(find_build_tool apksigner || true)"
 echo "zipalign: ${ZIPALIGN:-none}"
 echo "apksigner: ${APKSIGNER:-none}"
-
+NOMATCHED=()
+if [ -n "$ZIPALIGN" ] && [ -n "$APKSIGNER" ]; then
+  NOMATCHED=(-nw)
+fi
 mkdir -p "$WORK_ROOT/slim"
 
 ALIGN_ARGS=()
@@ -104,17 +110,37 @@ for apk in "$OUT_DIR"/*.apk; do
     echo "::notice::[$name] $(human "$before") top entries: $biggest"
   fi
 
-  mapfile -t abis < <(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u)
-  drop=()
-  keep_hit=0
+  entries="$(unzip -Z1 "$apk" 2>/dev/null || true)"
+  mapfile -t abis < <(printf '%s\n' "$entries" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u)
+
+  removals=()
+  notes=()
+
   for abi in "${abis[@]}"; do
     case " $KEEP_ABIS " in
-      *" $abi "*) keep_hit=1 ;;
-      *) drop+=("$abi") ;;
+      *" $abi "*) ;;
+      *) removals+=("lib/$abi/*"); notes+=("abi:$abi") ;;
     esac
   done
+  # Never strip every ABI: if nothing in KEEP_ABIS is present, leave the core.
+  kept_abi=0
+  for abi in "${abis[@]}"; do
+    case " $KEEP_ABIS " in
+      *" $abi "*) kept_abi=1 ;;
+    esac
+  done
+  if [ "$kept_abi" -eq 0 ]; then
+    removals=()
+    notes=()
+  fi
 
-  if [ "$keep_hit" -eq 0 ] || [ "${#drop[@]}" -eq 0 ] || [ -z "$KS" ]; then
+  # Developer-only Vulkan validation layer: never loaded during gameplay.
+  if printf '%s\n' "$entries" | grep -q 'libVkLayer_khronos_validation\.so'; then
+    removals+=('lib/*/libVkLayer_khronos_validation.so')
+    notes+=('vk-validation-layer')
+  fi
+
+  if [ "${#removals[@]}" -eq 0 ] || [ -z "$KS" ]; then
     echo "  [$name] kept (ABIs: ${abis[*]:-none}, $(human "$before"))"
     after_total=$((after_total + before))
     continue
@@ -125,8 +151,8 @@ for apk in "$OUT_DIR"/*.apk; do
   mkdir -p "$work"
   cp -f "$apk" "$work/pruned.apk"
 
-  for abi in "${drop[@]}"; do
-    zip -q -d "$work/pruned.apk" "lib/$abi/*" >/dev/null 2>&1 || true
+  for pattern in "${removals[@]}"; do
+    zip -q -d "$work/pruned.apk" "$pattern" "${NOMATCHED[@]}" >/dev/null 2>&1 || true
   done
   # Any signature left behind by the original package is now invalid.
   zip -q -d "$work/pruned.apk" \
@@ -148,8 +174,8 @@ for apk in "$OUT_DIR"/*.apk; do
   if [ "$ok" -eq 1 ] && [ "$after" -lt "$before" ] \
     && [ "$(unzip -Z1 "$work/signed.apk" | grep -c '^lib/' || true)" -gt 0 ]; then
     cp -f "$work/signed.apk" "$apk"
-    echo "  [$name] $(human "$before") -> $(human "$after") (dropped: ${drop[*]})"
-    echo "::notice::[$name] dropped ${drop[*]}: $(human "$before") -> $(human "$after")"
+    echo "  [$name] $(human "$before") -> $(human "$after") (removed: ${notes[*]})"
+    echo "::notice::[$name] removed ${notes[*]}: $(human "$before") -> $(human "$after")"
     after_total=$((after_total + after))
   else
     echo "::warning::[$name] could not be slimmed safely - keeping the original ($(human "$before"))"
