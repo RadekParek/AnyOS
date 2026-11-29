@@ -22,6 +22,35 @@ ANDROID_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
 
 mkdir -p "$OUT_DIR" "$WORK_ROOT"
 
+ensure_sdkmanager() {
+  if [ -x "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+    echo "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager"
+    return 0
+  fi
+  local existing
+  existing="$(ls -1 "$ANDROID_SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1 || true)"
+  if [ -n "$existing" ] && [ -x "$existing" ]; then
+    echo "$existing"
+    return 0
+  fi
+  echo "Bootstrapping Android SDK command-line tools into $ANDROID_SDK..." >&2
+  mkdir -p "$ANDROID_SDK/cmdline-tools" "$WORK_ROOT"
+  curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$WORK_ROOT/cmdtools.zip"
+  unzip -q "$WORK_ROOT/cmdtools.zip" -d "$WORK_ROOT/cmdtools_tmp"
+  rm -rf "$ANDROID_SDK/cmdline-tools/latest"
+  mv "$WORK_ROOT/cmdtools_tmp/cmdline-tools" "$ANDROID_SDK/cmdline-tools/latest"
+  rm -rf "$WORK_ROOT/cmdtools.zip" "$WORK_ROOT/cmdtools_tmp"
+  echo "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager"
+}
+
+install_sdk() {
+  local sdkm
+  sdkm="$(ensure_sdkmanager)"
+  yes | "$sdkm" --sdk_root="$ANDROID_SDK" --licenses >/dev/null || true
+  "$sdkm" --sdk_root="$ANDROID_SDK" --install "$@" >/dev/null
+  echo "Installed Android SDK packages: $*"
+}
+
 find_build_tool() {
   local tool="$1"
   if command -v "$tool" >/dev/null 2>&1; then
@@ -188,7 +217,7 @@ build_ios() {
 
     local ndk_dir="$ANDROID_SDK/ndk/25.2.9519653"
     if [ ! -d "$ndk_dir" ]; then
-      yes | "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;25.2.9519653" >/dev/null
+      install_sdk "ndk;25.2.9519653"
     fi
     echo "sdk.dir=$ANDROID_SDK" > android/local.properties
     unset GITHUB_RUN_ID GITHUB_EVENT_NAME GITHUB_REPOSITORY GITHUB_REF_NAME || true
@@ -349,6 +378,10 @@ PY
 
 cmd="${1:-all}"
 case "$cmd" in
+  install-sdk)
+    shift
+    install_sdk "$@"
+    ;;
   ps5) build_ps5 ;;
   pc) build_pc ;;
   ios) build_ios ;;
