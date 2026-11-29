@@ -166,10 +166,11 @@ object BackendManager {
                 info?.packageName?.takeIf { it.isNotBlank() }?.let { params.setAppPackageName(it) }
 
                 val sessionId = installer.createSession(params)
-                session = installer.openSession(sessionId)
+                val activeSession = installer.openSession(sessionId)
+                session = activeSession
 
                 appCtx.assets.open(assetPath).use { input ->
-                    session.openWrite("${platform.id}.apk", 0, totalBytes).use { output ->
+                    activeSession.openWrite("${platform.id}.apk", 0, totalBytes).use { output ->
                         val buffer = ByteArray(128 * 1024)
                         var copied = 0L
                         var lastPct = -1
@@ -190,7 +191,7 @@ object BackendManager {
                                 }
                             }
                         }
-                        session.fsync(output)
+                        activeSession.fsync(output)
                     }
                 }
 
@@ -210,8 +211,8 @@ object BackendManager {
                     callbackIntent,
                     flags
                 )
-                session.commit(pending.intentSender)
-                session.close()
+                activeSession.commit(pending.intentSender)
+                activeSession.close()
                 session = null
             } catch (t: Throwable) {
                 runCatching { session?.abandon() }
