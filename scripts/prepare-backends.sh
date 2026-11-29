@@ -227,6 +227,7 @@ build_ios() {
       install_sdk "ndk;25.2.9519653"
     fi
     echo "sdk.dir=$ANDROID_SDK" > android/local.properties
+    mkdir -p target/aarch64-linux-android/release/deps
     unset GITHUB_RUN_ID GITHUB_EVENT_NAME GITHUB_REPOSITORY GITHUB_REF_NAME || true
     ANDROID_NDK="$ndk_dir" \
     ANDROID_NDK_HOME="$ndk_dir" \
