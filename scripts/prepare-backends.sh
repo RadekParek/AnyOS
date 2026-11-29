@@ -93,7 +93,7 @@ ensure_apktool() {
   mkdir -p "$WORK_ROOT/bin"
   cat > "$wrapper" <<EOF
 #!/usr/bin/env bash
-exec java -Xmx2048m -jar "$jar" "\$@"
+exec java -Xmx4096m -jar "$jar" "\$@"
 EOF
   chmod +x "$wrapper"
   export PATH="$WORK_ROOT/bin:$PATH"
@@ -214,6 +214,13 @@ build_ios() {
       7z -ovendor x "$work/boost.7z" >/dev/null
       mv vendor/boost_1_81_0 vendor/boost
     fi
+
+    # Install CMake 3.31.6 (CMake 4.x on newer runners rejects legacy <3.5 subprojects)
+    curl -fsSL -o "$work/cmake.tar.gz" "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz"
+    tar -xzf "$work/cmake.tar.gz" -C "$work"
+    export PATH="$work/cmake-3.31.6-linux-x86_64/bin:$PATH"
+    export CMAKE="$work/cmake-3.31.6-linux-x86_64/bin/cmake"
+    export CMAKE_POLICY_VERSION_MINIMUM=3.5
 
     local ndk_dir="$ANDROID_SDK/ndk/25.2.9519653"
     if [ ! -d "$ndk_dir" ]; then
