@@ -1,0 +1,31 @@
+{
+  "schema": 2,
+  "highestVersionCode": 60611658,
+  "releases": [
+    {
+      "version": "0.6.6+1c45825e5.11658",
+      "versionCode": 60611658,
+      "channel": "public",
+      "channelSequence": 0,
+      "maintenanceKind": "none",
+      "maintenanceSequence": 0,
+      "publicationSequence": 11658,
+      "prerelease": false,
+      "mandatory": false,
+      "security": false,
+      "blockedVersionCodes": [],
+      "supersedes": "",
+      "rolloutPercentage": 100,
+      "minSourceVersionCode": 0,
+      "maxSourceVersionCode": 0,
+      "pageUrl": "https://github.com/Ashnar2602/X360-Mobile---OFFICIAL/releases/tag/v0.6.6%2B1c45825e5.11658",
+      "notes": "# X360 Mobile 0.6.6\n\n- Integrated Xenia Edge upstream through November 20, 2026. This brings updates across CPU and system emulation, graphics, audio and game content handling while preserving X360 Mobile's Android features and existing fixes.\n- Improved handling of game updates and Android storage access. Updated the in-game interface and input handling.\n- Continued work on reducing shader-related pauses at the beginning of **Fable II**. New scenes can still pause while shaders are prepared.\n\nFocused checks on Odin 2 covered gameplay in **GTA IV**, **Forza Horizon 2** and **Fable II**, as well as pause, resume and shutdown in **Assassin's Creed**. Results can vary across titles, devices and drivers.\n\nTV mode, synced player profiles and picture-in-picture remain experimental. You can install this release over your current version.\n\n",
+      "publishedAt": "2026-11-20T11:29:21.930597+00:00",
+      "apk": {
+        "url": "https://github.com/Ashnar2602/X360-Mobile---OFFICIAL/releases/download/v0.6.6%2B1c45825e5.11658/x360-mobile-0.6.6%2B1c45825e5.11658.apk",
+        "size": 51063020,
+        "sha256": "212a704f515b0ccac147b8c5601eca9608782be996251c254696b3af1f9dcdb2"
+      }
+    }
+  ]
+}

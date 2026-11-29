@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="anyos_bg">#0B0F1A</color>
-    <color name="anyos_accent">#4C8DFF</color>
+    <color name="anyos_bg">#050814</color>
+    <color name="anyos_accent">#2D7BFF</color>
 </resources>
