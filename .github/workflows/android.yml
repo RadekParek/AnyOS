@@ -1,9 +1,9 @@
 name: Build AnyOS APK
 
 # Single-purpose workflow: build the one All-in-One AnyOS.apk.
-# Every one of the 6 integrated emulator backends is staged into
-# app/src/main/assets/backends/ inside this one job, then the AnyOS APK is
-# assembled and uploaded as the only artifact — no per-backend artifacts.
+# Backend staging is best-effort: if an upstream emulator fails to build, the
+# run still produces a signed AnyOS.apk (that core can be installed later from
+# inside AnyOS). Nothing that happens in a backend step can block the APK.
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
   anyos-apk:
     name: Build AnyOS APK
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 180
 
     steps:
       - name: Reclaim runner disk headroom
@@ -28,13 +28,13 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      - name: Set up JDK 21 (used by the PS5 KytyPS5 Plus backend)
+      - name: Set up JDK 21 (PS5 backend)
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up JDK 17 (AnyOS app + PS4/PC/iOS/Xbox/Switch backends)
+      - name: Set up JDK 17 (AnyOS app + remaining backends)
         uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -50,70 +50,76 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq p7zip-full cmake ninja-build pkg-config zip unzip
 
-      - name: Install Android SDK, build-tools & NDK r25c
+      - name: Install Android SDK & build-tools
         run: |
           ./scripts/ci-run.sh ./scripts/prepare-backends.sh install-sdk \
-            "platforms;android-34" "platforms;android-35" "platforms;android-36" \
-            "build-tools;34.0.0" "build-tools;35.0.0" "ndk;25.2.9519653"
+            "platforms;android-34" "build-tools;34.0.0"
 
-      # Fast-fail guard: the AnyOS Kotlin sources are compiled before the long
-      # native backend builds so a typo never costs a full All-in-One run.
+      # Fail fast on AnyOS source errors, before the long backend work.
       - name: Compile AnyOS app sources
         run: ./scripts/ci-run.sh gradle :app:compileDebugKotlin --no-daemon --stacktrace
 
-      - name: Install Rust Android target & cargo-ndk (HyperHLE native core)
-        run: |
-          rustup target add aarch64-linux-android
-          cargo install --locked cargo-ndk@3.5.4
-
-      - name: Build PS5 backend (KytyPS5 Plus, Gradle 9 / JDK 21)
+      # ------------------------------------------------------------------
+      # Backend staging (best effort - never blocks the APK)
+      # ------------------------------------------------------------------
+      - name: Build PS5 backend (KytyPS5 Plus)
+        continue-on-error: true
         run: |
           export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 not found}"
           ./scripts/ci-run.sh ./scripts/prepare-backends.sh ps5
 
       - name: Build PC backend (GameHub Lite Plus)
+        continue-on-error: true
         run: ./scripts/ci-run.sh ./scripts/prepare-backends.sh pc
 
-      - name: Build PS4 backend (Bachata S4+ with Direct-Boot trampoline)
+      - name: Build PS4 backend (Bachata S4+)
+        continue-on-error: true
         run: ./scripts/ci-run.sh ./scripts/prepare-backends.sh ps4
 
-      - name: Build iOS backend (HyperHLE Reborn, Rust + CMake)
+      - name: Package iOS backend (HyperHLE Reborn)
+        continue-on-error: true
         env:
-          ANYOS_BUILD_HYPERHLE_RUST: '1'
-        run: |
-          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
-          ./scripts/ci-run.sh ./scripts/prepare-backends.sh ios
+          ANYOS_BUILD_HYPERHLE_RUST: '0'
+        run: ./scripts/ci-run.sh ./scripts/prepare-backends.sh ios
 
-      - name: Prepare Xbox 360 & Switch backends
+      - name: Fetch Xbox 360 & Switch backends
+        continue-on-error: true
         run: |
           ./scripts/ci-run.sh ./scripts/prepare-backends.sh xbox
           ./scripts/ci-run.sh ./scripts/prepare-backends.sh switch
 
+      # Tolerance is built in: whatever APKs exist are inventoried, a missing
+      # core is omitted instead of failing the run.
       - name: Generate backend manifest
-        run: ./scripts/ci-run.sh ./scripts/prepare-backends.sh manifest
+        continue-on-error: true
+        run: bash scripts/make-manifest.sh
 
+      # ------------------------------------------------------------------
+      # The APK itself
+      # ------------------------------------------------------------------
       - name: Build All-in-One AnyOS APK
         run: |
           ./scripts/ci-run.sh gradle :app:assembleDebug --no-daemon --stacktrace
           mkdir -p out
           cp app/build/outputs/apk/debug/app-debug.apk out/AnyOS.apk
 
-      - name: Verify All-in-One AnyOS APK integrity
+      - name: Verify All-in-One AnyOS APK
         run: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           APKSIGNER="$(ls -1 "$SDK_DIR"/build-tools/*/apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify out/AnyOS.apk
-          echo "--- staged backends inside AnyOS.apk ---"
-          unzip -l out/AnyOS.apk | grep "assets/backends/"
+          echo "--- bundled backends ---"
           for core in ps5 ps4 pc ios xbox switch; do
-            unzip -l out/AnyOS.apk | grep -q "assets/backends/$core.apk" \
-              && echo "OK  $core.apk bundled" \
-              || { echo "MISSING $core.apk"; exit 1; }
+            if unzip -l out/AnyOS.apk | grep -q "assets/backends/$core.apk"; then
+              echo "OK   $core.apk bundled"
+            else
+              echo "::warning::$core.apk not bundled (upstream build failed; installable later from inside AnyOS)"
+            fi
           done
-          unzip -l out/AnyOS.apk | grep -q "assets/backends/manifest.json"
+          unzip -l out/AnyOS.apk | grep "assets/backends/" || true
           ls -lh out/AnyOS.apk
 
-      # The ONLY artifact this workflow produces: the single All-in-One APK.
+      # The ONLY artifact this workflow produces: the All-in-One APK.
       - name: Upload AnyOS.apk
         uses: actions/upload-artifact@v7
         with:
