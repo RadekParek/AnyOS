@@ -228,7 +228,18 @@ build_ios() {
     fi
     echo "sdk.dir=$ANDROID_SDK" > android/local.properties
     unset GITHUB_RUN_ID GITHUB_EVENT_NAME GITHUB_REPOSITORY GITHUB_REF_NAME || true
-    ANDROID_NDK_ROOT="$ndk_dir" gradle -p android assembleRelease --no-daemon
+    ANDROID_NDK="$ndk_dir" \
+    ANDROID_NDK_HOME="$ndk_dir" \
+    ANDROID_NDK_ROOT="$ndk_dir" \
+    CMAKE="$work/cmake-3.31.6-linux-x86_64/bin/cmake" \
+    CMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      cargo ndk -t arm64-v8a -p 21 -o android/app/jniLibs build --release \
+        --lib --no-default-features \
+        --features "touchHLE_openal_soft_wrapper/static,touchHLE_libxml2_wrapper/static,sdl2/bundled"
+    ANDROID_NDK_ROOT="$ndk_dir" \
+    CMAKE="$work/cmake-3.31.6-linux-x86_64/bin/cmake" \
+    CMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      gradle -p android assembleRelease --no-daemon
     cp -f android/app/build/outputs/apk/release/HyperHLE-Reborn-release.apk "$OUT_DIR/ios.apk"
     popd >/dev/null
   else
