@@ -39,7 +39,7 @@ android {
     // deflated inside them), so re-deflating the asset saves nothing and only
     // slows the build. Keep them stored and streamed by AssetManager.
     androidResources {
-        noCompress 'apk', 'zip'
+        noCompress += ['apk', 'zip']
     }
 
     compileOptions {
